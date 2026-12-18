@@ -75,8 +75,9 @@ impl LoadedGraph {
 }
 
 /// Scoped to one selection attempt and its unchanged workspace/config/graph.
-/// Watch revalidates the snapshot after subscribing and starting its workers.
+/// Watch revalidates the snapshot if subscription or worker startup followed it.
 pub(crate) struct Preflight {
+    pub(crate) watch_subscribed: bool,
     config_digest: String,
     snapshot: crate::snapshot::Snapshot,
     plan: planning::PlannedActions,
@@ -112,6 +113,7 @@ impl Preflight {
             )?;
             let plan = planning::create(workspace, state, config, &current, api_cutoff)?;
             *slot = Some(Self {
+                watch_subscribed: false,
                 config_digest,
                 snapshot: current,
                 plan,
@@ -243,7 +245,7 @@ pub(crate) fn run_with_config_session(
     );
     let scan = crate::wall::Span::new("initial_snapshot");
     let (mut current_snapshot, mut filesystem_metrics, reusable_plan) = match preflight {
-        Some(preflight) if options.command != "watch" => (
+        Some(preflight) if options.command != "watch" || preflight.watch_subscribed => (
             preflight.snapshot,
             preflight.filesystem_metrics,
             Some(preflight.plan),

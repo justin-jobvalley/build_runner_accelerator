@@ -27,6 +27,7 @@ fn stamp_changes_preserve_preflight_guards_and_watch_classification() -> io::Res
         ..Default::default()
     };
     let preflight = build::Preflight {
+        watch_subscribed: false,
         config_digest: "config".into(),
         snapshot: assets.clone(),
         plan,
