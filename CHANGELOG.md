@@ -1,5 +1,7 @@
 # Changelog
 
+## [v0.23.0](https://github.com/justin-jobvalley/build_runner_accelerator/commits/v0.23.0) - 2026-12-18
+
 ## [v0.23.0](https://github.com/ikesyo/build_runner_accelerator/compare/v0.22.0...v0.23.0) - 2026-12-17
 
 ### Features
