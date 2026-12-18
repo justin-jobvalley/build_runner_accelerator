@@ -31,7 +31,7 @@ pub(super) const AOT_INLINING: &str = "--extra-gen-snapshot-options=--inlining_d
 pub(super) fn rejected_inlining_option(diagnostics: &[u8]) -> bool {
     String::from_utf8_lossy(diagnostics).lines().any(|line| {
         line.contains("Unrecognized flags: inlining_depth_threshold")
-            || line.contains("Could not find an option named \"extra-gen-snapshot-options\"")
+            || line.contains("Could not find an option named \"--extra-gen-snapshot-options\"")
     })
 }
 
