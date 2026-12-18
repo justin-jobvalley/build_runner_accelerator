@@ -43,14 +43,18 @@ void main(List<String> args) {
   if (cache.lookup(key) != null) {
     throw StateError('A retired per-key entry was selected');
   }
-  cache.store(key, AssetDeps([dep]));
+  final original = AssetDeps([dep]);
+  cache.store(key, original);
+  if (!identical(cache.lookup(key), original)) {
+    throw StateError('A successful store did not retain the parsed directives');
+  }
   final reopened = AssetDepsCache.shared()!;
   reopened.prime(key);
   if (reopened.lookup(reopened.keyForDigest(id, 'changed')) != null) {
     throw StateError('Primed dependencies crossed a digest boundary');
   }
-  if (reopened.lookup(key)?.deps.single != dep ||
-      reopened.lookup(key)?.deps.single != dep) {
+  final loaded = reopened.lookup(key);
+  if (loaded?.deps.single != dep || !identical(loaded, reopened.lookup(key))) {
     throw StateError('Digest-keyed dependency cache did not persist');
   }
   if (oldFiles.any((file) => file.readAsStringSync() != oldPayload)) {

@@ -72,18 +72,34 @@ final class AssetDepsCache {
     return '$id\n$contentDigest';
   }
 
-  // A watch hint is consumed at most once. A changed digest always misses.
-  final _primed = <String, AssetDeps>{};
+  // Keep the immutable directives of a bounded set of exact keys across
+  // watch resets. The loader still reads the current phase on every hit.
+  final _resident = <String, AssetDeps>{};
+  int _edges = 0;
+
+  void _remember(String key, AssetDeps deps) {
+    if (_resident.length >= 8192 ||
+        _edges + deps.deps.length > 65536 ||
+        _resident.containsKey(key)) {
+      return;
+    }
+    _resident[key] = deps;
+    _edges += deps.deps.length;
+  }
 
   void prime(String key) {
-    if (_primed.length >= 8192) return;
+    if (_resident.length >= 8192 || _resident.containsKey(key)) return;
     final deps = _lookup(key);
-    if (deps != null) _primed[key] = deps;
+    if (deps != null) _remember(key, deps);
   }
 
   AssetDeps? lookup(String key) {
     final timer = workerSummaryMetrics.startTimer();
-    final deps = _primed.remove(key) ?? _lookup(key);
+    var deps = _resident[key];
+    if (deps == null) {
+      deps = _lookup(key);
+      if (deps != null) _remember(key, deps);
+    }
     if (timer != null) {
       workerSummaryMetrics.recordDepParseCacheLookup(
         timer.elapsedMicroseconds,
@@ -107,6 +123,6 @@ final class AssetDepsCache {
 
   void store(String key, AssetDeps deps) {
     final ids = deps.deps.map((id) => id.toString()).join('\n');
-    _packed.put(key, utf8.encode(ids));
+    if (_packed.put(key, utf8.encode(ids))) _remember(key, deps);
   }
 }
