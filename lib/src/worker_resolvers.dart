@@ -153,7 +153,7 @@ class WorkerResolversImpl implements Resolvers {
       final sdkSummaryStopwatch = _profile?.enabled == true
           ? (Stopwatch()..start())
           : null;
-      final sdkSummary = await sharedSdkSummaryPath();
+      final sdkSummary = await sharedSdkSummaryPath(packages: loadedConfig);
       if (sdkSummaryStopwatch != null) {
         _profile?.sdkSummaryUs = sdkSummaryStopwatch.elapsedMicroseconds;
         _profile?.sdkSummaryLockWaitUs = sdkSummary.lockWaitUs;

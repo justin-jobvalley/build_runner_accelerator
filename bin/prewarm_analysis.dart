@@ -126,7 +126,7 @@ Future<void> main(List<String> args) async {
   final packageConfig = await package_config.loadPackageConfigUri(
     Uri.parse(buildProcessState.packageConfigUri),
   );
-  final sdkSummary = await sharedSdkSummaryPath();
+  final sdkSummary = await sharedSdkSummaryPath(packages: packageConfig);
   if (warmDirs.isEmpty) {
     watchdog.cancel();
     stderr.writeln('prewarm[$shard]: SDK summary ready');

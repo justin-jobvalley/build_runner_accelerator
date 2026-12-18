@@ -3,9 +3,11 @@ import 'dart:io';
 
 // ignore: implementation_imports
 import 'package:build_runner/src/build/resolver/sdk_summary.dart';
+import 'package:package_config/package_config.dart';
 import 'package:path/path.dart' as p;
 
 import 'file_lock.dart';
+import 'sdk_summary_cache.dart';
 
 /// Outcome of one [sharedSdkSummaryPath] resolution.
 class SdkSummaryResult {
@@ -35,6 +37,7 @@ bool isSdkSummaryLockContention(
 /// releases the lock on process exit; lock failures or timeout fall back to
 /// the stock generator.
 Future<SdkSummaryResult> sharedSdkSummaryPath({
+  PackageConfig? packages,
   Future<String> Function() generate = defaultSdkSummaryGenerator,
   Duration lockTimeout = const Duration(minutes: 3),
 }) {
@@ -45,7 +48,7 @@ Future<SdkSummaryResult> sharedSdkSummaryPath({
   );
   return _pending.putIfAbsent(
     lockPath,
-    () => _resolve(lockPath, generate, lockTimeout).whenComplete(() {
+    () => _resolve(lockPath, generate, lockTimeout, packages).whenComplete(() {
       _pending.remove(lockPath);
     }),
   );
@@ -55,6 +58,7 @@ Future<SdkSummaryResult> _resolve(
   String lockPath,
   Future<String> Function() generate,
   Duration lockTimeout,
+  PackageConfig? packages,
 ) async {
   final stopwatch = Stopwatch()..start();
   RandomAccessFile? handle;
@@ -74,8 +78,21 @@ Future<SdkSummaryResult> _resolve(
   final lockWaitUs = stopwatch.elapsedMicroseconds;
   final generatorStopwatch = Stopwatch()..start();
   try {
+    final disabled = const {'0', 'false', 'off'}.contains(
+      Platform.environment['BUILD_RUNNER_ACCELERATOR_BYTE_STORE']
+          ?.toLowerCase(),
+    );
+    final path = handle == null || packages == null || disabled
+        ? await generate()
+        : await seedSdkSummary(
+            packages,
+            generate,
+            directory: File(lockPath).parent,
+            sdk: File(Platform.resolvedExecutable).parent.parent,
+            flutter: isFlutter,
+          );
     return SdkSummaryResult(
-      await generate(),
+      path,
       lockWaitUs: lockWaitUs,
       generatorUs: generatorStopwatch.elapsedMicroseconds,
     );
