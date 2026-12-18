@@ -92,6 +92,7 @@ Benchmarks and mechanical refactors do not need one.
 | [0078](0078-resident-analysis-and-cold-start.md) | Reuse resident analysis and overlap cold AOT compilation |
 | [0079](0079-git-worker-identity.md) | Reuse Dart workers across equivalent Git revisions |
 | [0080](0080-watch-analyzer-reuse.md) | Retain a healthy Analyzer across watch edits |
+| [0081](0081-watch-startup.md) | Prepare the first watch rebuild |
 
 The worker wire contract is in [protocol v1](../../protocol/v1.md). Release
 artifacts and launcher behavior are in

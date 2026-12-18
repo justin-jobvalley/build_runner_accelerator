@@ -284,15 +284,11 @@ fn run() -> io::Result<()> {
     match options.command.as_str() {
         "build" => {
             let _wall = wall::Session::new();
-            worker_kernel::apply_default_worker_aot_policy(&options.command);
             let result = build::run(&options);
             _wall.finish(result.is_ok());
             result
         }
-        "watch" => {
-            worker_kernel::apply_default_worker_aot_policy(&options.command);
-            watch::run(&options)
-        }
+        "watch" => watch::run(&options),
         "prewarm" => {
             if options.background {
                 frontend::run_prewarm_detached(&options, _workspace_lock, _coordination)

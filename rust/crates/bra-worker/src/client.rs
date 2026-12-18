@@ -85,6 +85,7 @@ pub(super) fn is_worker_script(worker_executable: &str) -> bool {
 /// reserves stdout for IPC; worker diagnostics are inherited from stderr.
 pub struct WorkerClient {
     pub(super) shared_parts_capable: bool,
+    pub(super) watch_warmup_capable: bool,
     /// Per-connection asset-id dictionary (ADR 0053); the worker mirrors it by
     /// appending each message's `asset_dict_add` list. Initialization clears it.
     pub(super) asset_dictionary: Vec<String>,
@@ -222,6 +223,7 @@ impl WorkerClient {
             reset_epoch: 0,
             api_fingerprints: BTreeMap::new(),
             shared_parts_capable: false,
+            watch_warmup_capable: false,
             asset_dictionary: Vec::new(),
             asset_dictionary_index: HashMap::new(),
             sent_asset_digests: HashMap::new(),
@@ -263,6 +265,7 @@ impl WorkerClient {
         }
         validate_initialized(&response, id)?;
         self.blocked_assets_cache = BlockedAssetsCache::default();
+        self.watch_warmup_capable = has_capability(&response, "watch-warmup-v1");
         self.shared_parts_capable = has_capability(&response, "shared-library-parts-v1");
         self.asset_dictionary.clear();
         self.asset_dictionary_index.clear();

@@ -73,18 +73,16 @@ pub(super) fn configured_worker_aot() -> io::Result<Option<PathBuf>> {
     Ok(Some(canonicalize(path)?))
 }
 
-/// Command-dependent default worker AOT policy used when the environment
-/// does not override it: `watch` favors startup latency (background
-/// compile), while one-shot commands use the synchronous policy, which
-/// starts on a cached AOT artifact or, on a cold cache, on a kernel worker
-/// while the AOT compile proceeds in the background.
+/// Watch pins its initial artifact. With a cold, large resolver graph
+/// overlap analysis with the early AOT compile instead of pinning a JIT
+/// script for the whole session. Explicit modes still win in aot_request.
 static DEFAULT_WORKER_AOT_POLICY: OnceLock<AotRequest> = OnceLock::new();
 
-pub(crate) fn apply_default_worker_aot_policy(command: &str) {
-    let _ = DEFAULT_WORKER_AOT_POLICY.set(if command == "watch" {
-        AotRequest::Background
-    } else {
+pub(crate) fn set_watch_policy(overlap: bool) {
+    let _ = DEFAULT_WORKER_AOT_POLICY.set(if overlap {
         AotRequest::Synchronous
+    } else {
+        AotRequest::Background
     });
 }
 

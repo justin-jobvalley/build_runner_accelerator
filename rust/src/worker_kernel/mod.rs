@@ -24,8 +24,8 @@ pub(crate) use lock::{acquire_background_aot_lock_with, read_aot_compile_lock_ow
 pub(crate) use policy::BACKGROUND_AOT_SPAWNER_ENV;
 pub(crate) use policy::{
     BACKGROUND_AOT_AFTER_EXIT_ENV, BACKGROUND_AOT_HELPER_ENV, BACKGROUND_AOT_LOCK_ENV,
-    BACKGROUND_AOT_LOCK_TOKEN_ENV, analysis_prewarm_enabled, apply_default_worker_aot_policy,
-    background_aot_requested, env_flag_disabled, manifest_prewarm_enabled,
+    BACKGROUND_AOT_LOCK_TOKEN_ENV, analysis_prewarm_enabled, background_aot_requested,
+    env_flag_disabled, manifest_prewarm_enabled, set_watch_policy,
 };
 #[cfg(test)]
 pub(crate) use shared_cache::aot_cache_key;
@@ -713,6 +713,31 @@ fn targeted_prewarm_inputs(root: &Path, inputs: Vec<String>) -> Vec<String> {
         }
     }
     accepted
+}
+
+pub(crate) fn cold_watch_prewarm(
+    options: &crate::cli::Options,
+    workspace: &Workspace,
+) -> Option<AnalysisPrewarm> {
+    if options.worker.is_some()
+        || !options.settings.build_filters.is_empty()
+        || options.settings.only_check
+        || options.settings.force_jit
+        || crate::metrics::plan_only_enabled()
+        || env::var_os("BUILD_RUNNER_ACCELERATOR_WORKER_AOT").is_some()
+        || !matches!(configured_worker_aot(), Ok(None))
+        || !matches!(configured_worker_kernel(), Ok(None))
+        || crate::build::graph_path(workspace).exists()
+        || !crate::cli::has_prewarm_capacity()
+    {
+        return None;
+    }
+    start_targeted_analysis_prewarm(
+        &workspace.root,
+        options.dart_binary.as_deref().unwrap_or("dart"),
+        || workspace.scheduling_graph().has_large_cluster(),
+        || workspace.scheduling_graph().prewarm_inputs(),
+    )
 }
 
 /// Start one speculative child only on a cold shared store. A stale

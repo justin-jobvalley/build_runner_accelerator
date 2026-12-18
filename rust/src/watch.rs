@@ -364,6 +364,13 @@ fn run_watch_build_inner(
     let reuse_configuration = reuse_configuration && !watch_state.configuration_stale;
     let loaded_graph = watch_state.graph.take_for_build(&workspace)?;
     let session_start = watch_state.cached_configuration.is_none();
+    let _linker = if session_start {
+        let linker = crate::worker_kernel::cold_watch_prewarm(options, &workspace);
+        crate::worker_kernel::set_watch_policy(linker.is_some());
+        linker
+    } else {
+        None
+    };
     let filtered = !options.settings.build_filters.is_empty();
     let mut frontend = if reuse_configuration {
         if let Some(config) = &watch_state.cached_configuration {
@@ -480,6 +487,14 @@ fn run_watch_build_inner(
         *pool = Some(worker_pool);
     }
     let state_path = build::graph_path(&workspace);
+    let warm = (session_start
+        && !filtered
+        && options.worker.is_none()
+        && !options.settings.only_check
+        && loaded_graph.state.resolver_dep_graph.len() >= 2048
+        && pool.as_ref().is_some_and(WorkerPool::can_warm_watch)
+        && crate::worker_kernel::analysis_prewarm_enabled())
+    .then(|| (workspace.clone(), build_config.phase_count()));
     let committed = build::run_with_config_session(
         options,
         pool.as_mut(),
@@ -492,9 +507,76 @@ fn run_watch_build_inner(
     )?;
     // The owned working graph is returned only after successful publication.
     // Any earlier error drops it; the next attempt then reloads disk state.
+    if let (Some((workspace, phases)), Some(graph), Some(workers)) =
+        (warm, committed.as_ref(), pool.as_mut())
+        && workers.can_warm_watch()
+        && let Some((entry, sources)) = watch_warmup_sources(graph, &workspace)
+        && let Err(error) = workers
+            .initialize(
+                &workspace,
+                &workspace.root_package,
+                &graph.config_digest,
+                phases,
+                &options.api_cutoff,
+            )
+            .and_then(|_| workers.warm_watch(entry, &sources))
+    {
+        eprintln!("Watch warmup unavailable: {error}");
+        pool.take();
+    }
     watch_state.graph.publish(&state_path, committed);
     cycle_metrics.success = true;
     Ok(())
+}
+
+// Only offer known package libraries from the last successful resolver walk.
+// Missing, generated and filtered sources stay out of the speculative view.
+fn watch_warmup_sources<'a>(
+    graph: &'a GraphState,
+    workspace: &Workspace,
+) -> Option<(&'a str, Vec<&'a str>)> {
+    let mut bytes = 0u64;
+    let mut sources = Vec::new();
+    for id in graph.resolver_dep_graph.keys() {
+        if !id.ends_with(".dart")
+            || !id.contains("|lib/")
+            || graph.output_locations.contains_key(id)
+        {
+            continue;
+        }
+        let Some(asset) = graph.assets.get(id).filter(|asset| asset.exists) else {
+            continue;
+        };
+        if workspace.source_path_for_asset(id).is_err() {
+            continue;
+        }
+        bytes = bytes.checked_add(asset.size)?;
+        if bytes > 80 * 1024 * 1024 || sources.len() >= 8192 {
+            return None;
+        }
+        sources.push(id.as_str());
+    }
+    if sources.len() < 2048 {
+        return None;
+    }
+    let entry = graph
+        .actions
+        .values()
+        .filter_map(|action| {
+            action
+                .resolver_entrypoints
+                .iter()
+                .find(|id| sources.binary_search(&id.as_str()).is_ok())
+                .map(|id| {
+                    (
+                        action.resolver_reads.len() + action.reads.len(),
+                        id.as_str(),
+                    )
+                })
+        })
+        .max()?
+        .1;
+    Some((entry, sources))
 }
 
 fn quiet_window(interval_ms: Option<u64>, paths: &BTreeSet<PathBuf>) -> Duration {
@@ -877,6 +959,44 @@ fn is_relevant_event(
 #[cfg(test)]
 mod manifest_tests {
     use super::*;
+
+    #[test]
+    fn warmup_requires_bounded_known_package_sources_and_a_real_entrypoint() {
+        let (_dir, workspace) =
+            crate::test_support::TempDir::workspace("watch-warm", "app").unwrap();
+        let mut graph = GraphState::default();
+        for i in 0..2049 {
+            let id = format!("app|lib/file{i}.dart");
+            graph.resolver_dep_graph.insert(id.clone(), vec![]);
+            graph.assets.insert(
+                id,
+                crate::snapshot::AssetSnapshot {
+                    stamp: None,
+                    exists: true,
+                    digest: String::new(),
+                    size: 12,
+                },
+            );
+        }
+        let entry = "app|lib/file0.dart";
+        assert!(watch_warmup_sources(&graph, &workspace).is_none());
+        graph
+            .actions
+            .entry("builder".into())
+            .or_default()
+            .resolver_entrypoints
+            .push(entry.into());
+        let output = "app|lib/file1.dart";
+        graph.output_locations.insert(output.into(), false);
+        let (selected, sources) = watch_warmup_sources(&graph, &workspace).unwrap();
+        assert_eq!(selected, entry);
+        assert_eq!(sources.len(), 2048);
+        assert!(!sources.contains(&output));
+        graph.assets.get_mut(entry).unwrap().size = 80 * 1024 * 1024;
+        assert!(watch_warmup_sources(&graph, &workspace).is_none());
+        graph.assets.get_mut(entry).unwrap().exists = false;
+        assert!(watch_warmup_sources(&graph, &workspace).is_none());
+    }
 
     #[test]
     fn only_a_single_dart_path_shortens_the_default_quiet_window() {

@@ -314,6 +314,26 @@ impl WorkerPool {
         self.allow_worker_artifact_upgrade = false;
     }
 
+    /// A worker initialized during generation already had a chance to load
+    /// its resolver. Never reset a live build just to send a hint.
+    pub fn can_warm_watch(&self) -> bool {
+        self.initialized.is_none()
+            && self.auto_worker_artifact
+            && self.workers.len() == 1
+            && matches!(self.worker_artifact, Some(WorkerArtifact::Aot(_)))
+    }
+
+    /// The idle worker processes this hint before its next reset. No builder
+    /// runs and no response, graph evidence or output is produced.
+    pub fn warm_watch(&mut self, entry: &str, sources: &[&str]) -> io::Result<()> {
+        if self.workers.len() == 1 && self.workers[0].watch_warmup_capable {
+            self.workers[0].send(&serde_json::json!({
+                "v": 1, "type": "warm_watch", "entry": entry, "sources": sources,
+            }))?;
+        }
+        Ok(())
+    }
+
     pub fn set_retained_output_guard(&mut self, enabled: bool) {
         self.retained_output_guard = enabled;
     }
