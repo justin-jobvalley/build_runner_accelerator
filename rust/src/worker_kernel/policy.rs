@@ -157,19 +157,17 @@ pub(crate) fn manifest_prewarm_enabled() -> bool {
         .unwrap_or(false)
 }
 
-/// `BUILD_RUNNER_ACCELERATOR_TARGETED_PREWARM=1` opts into one JIT analyzer
-/// process that links the highest-coverage root-package entrypoints into the
-/// shared byte store while a cold build generates its manifest and prepares
-/// workers. Absent or any other value keeps it off.
-pub(crate) fn targeted_prewarm_enabled() -> bool {
-    env::var("BUILD_RUNNER_ACCELERATOR_TARGETED_PREWARM")
-        .map(|value| {
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+/// Explicit settings take precedence over automatic scheduling. Unknown
+/// values disable speculative work, including a non-Unicode value.
+pub(super) fn targeted_prewarm_enabled(automatic: impl FnOnce() -> bool) -> bool {
+    match env::var("BUILD_RUNNER_ACCELERATOR_TARGETED_PREWARM") {
+        Ok(value) => matches!(
+            value.to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(env::VarError::NotPresent) => automatic(),
+        Err(env::VarError::NotUnicode(_)) => false,
+    }
 }
 
 /// Whether to auto-spawn one summary-only shard while the worker AOT

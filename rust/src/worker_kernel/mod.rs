@@ -26,7 +26,6 @@ pub(crate) use policy::{
     BACKGROUND_AOT_AFTER_EXIT_ENV, BACKGROUND_AOT_HELPER_ENV, BACKGROUND_AOT_LOCK_ENV,
     BACKGROUND_AOT_LOCK_TOKEN_ENV, analysis_prewarm_enabled, apply_default_worker_aot_policy,
     background_aot_requested, env_flag_disabled, manifest_prewarm_enabled,
-    targeted_prewarm_enabled,
 };
 #[cfg(test)]
 pub(crate) use shared_cache::aot_cache_key;
@@ -40,7 +39,7 @@ use compile::{
 };
 use policy::{
     AotRequest, aot_request, configured_prewarm_jobs, configured_worker_aot,
-    configured_worker_kernel, default_prewarm_jobs,
+    configured_worker_kernel, default_prewarm_jobs, targeted_prewarm_enabled,
 };
 use shared_cache::{
     kernel_stamp_is_current, restore_shared_aot, shared_aot_cache_writable,
@@ -721,14 +720,14 @@ fn targeted_prewarm_inputs(root: &Path, inputs: Vec<String>) -> Vec<String> {
 pub(crate) fn start_targeted_analysis_prewarm(
     root: &Path,
     dart_binary: &str,
+    automatic: impl FnOnce() -> bool,
     inputs: impl FnOnce() -> Vec<String>,
 ) -> Option<AnalysisPrewarm> {
-    if !targeted_prewarm_enabled()
-        || env_flag_disabled("BUILD_RUNNER_ACCELERATOR_ANALYSIS_PREWARM")
+    let cache = shared_cache_root(root)?;
+    if env_flag_disabled("BUILD_RUNNER_ACCELERATOR_ANALYSIS_PREWARM")
         || !crate::worker::shared_analysis_cache_enabled()
-        || shared_cache_root(root)?
-            .join("byte_store/sdk-fingerprint-v1")
-            .exists()
+        || cache.join("byte_store/sdk-fingerprint-v1").exists()
+        || !targeted_prewarm_enabled(|| !cache.join("worker-aot").exists() && automatic())
     {
         return None;
     }

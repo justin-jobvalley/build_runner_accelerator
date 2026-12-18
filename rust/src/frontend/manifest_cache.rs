@@ -20,7 +20,7 @@ use crate::builder::BuilderManifestFile;
 use crate::cli::Options;
 use crate::digest::{bare_digest, digest_bytes, worker_source_digest};
 use crate::worker_kernel::{aot_sdk_identity, dart_sdk_root_for_binary, shared_cache_root};
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, implementation_digest};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -199,49 +199,6 @@ fn frontend_digest() -> io::Result<&'static str> {
         })
         .as_deref()
         .ok_or_else(|| io::Error::other("cannot read the frontend executable"))
-}
-
-/// The generator and catalog emitter run from the accelerator package source.
-fn implementation_digest(package_root: &Path) -> io::Result<String> {
-    let mut files = vec![package_root.join("pubspec.yaml")];
-    for directory in ["bin", "lib", "tool"] {
-        collect_dart_files(&package_root.join(directory), &mut files)?;
-    }
-    files.sort();
-    let mut parts = Vec::with_capacity(files.len() * 2);
-    for file in &files {
-        let relative = file.strip_prefix(package_root).unwrap_or(file);
-        parts.push(relative.to_string_lossy().replace('\\', "/").into_bytes());
-        parts.push(fs::read(file)?);
-    }
-    Ok(compose_key(
-        &parts.iter().map(Vec::as_slice).collect::<Vec<_>>(),
-    ))
-}
-
-fn collect_dart_files(directory: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            return Err(io::Error::other("symlink in manifest implementation"));
-        }
-        if kind.is_dir() {
-            collect_dart_files(&path, files)?;
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "dart")
-        {
-            files.push(path);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

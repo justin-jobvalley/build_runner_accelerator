@@ -1,3 +1,6 @@
+mod worker_resolution;
+pub(crate) use worker_resolution::implementation_digest;
+
 pub(crate) use bra_core::glob::{
     asset_matches_glob, glob_candidates, is_discoverable_file, lower_bound,
 };
@@ -166,12 +169,18 @@ impl Workspace {
         )
     }
 
-    fn append_resolution(&self, bytes: &mut Vec<u8>) -> io::Result<()> {
+    fn append_resolution(&self, bytes: &mut Vec<u8>, worker: bool) -> io::Result<()> {
         bytes.extend_from_slice(self.package_config_identity.as_bytes());
         bytes.push(0);
         match fs::read(self.pub_root.join("pubspec.lock")) {
             Ok(contents) => {
-                bytes.extend_from_slice(&normalize_text_bytes(&contents));
+                let normalized = normalize_text_bytes(&contents);
+                let worker_lock = if worker {
+                    self.worker_lock(&normalized)
+                } else {
+                    None
+                };
+                bytes.extend_from_slice(worker_lock.as_deref().unwrap_or(&normalized));
                 bytes.push(0xfe);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -182,13 +191,13 @@ impl Workspace {
 
     pub(crate) fn worker_resolution_fingerprint(&self) -> io::Result<String> {
         let mut bytes = Vec::new();
-        self.append_resolution(&mut bytes)?;
+        self.append_resolution(&mut bytes, true)?;
         Ok(digest_bytes(&bytes))
     }
 
     pub fn builder_manifest_fingerprint(&self) -> io::Result<String> {
         let mut bytes = b"build-runner-accelerator-manifest-v4\0".to_vec();
-        self.append_resolution(&mut bytes)?;
+        self.append_resolution(&mut bytes, false)?;
         // Pub's roots and direct dependency graph can change while the
         // package configuration and lockfile remain byte-identical. Those
         // roots determine the workspace output packages and builder scope.

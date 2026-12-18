@@ -89,6 +89,8 @@ Benchmarks and mechanical refactors do not need one.
 | [0075](0075-dependency-aware-worker-scheduling.md) | Dependency-aware scheduling experiments |
 | [0076](0076-hermetic-ci-reuse.md) | Configuration and build result reuse for isolated CI |
 | [0077](0077-local-edit.md) | Scope resolver reuse to one declared edit |
+| [0078](0078-resident-analysis-and-cold-start.md) | Reuse resident analysis and overlap cold AOT compilation |
+| [0079](0079-git-worker-identity.md) | Reuse Dart workers across equivalent Git revisions |
 
 The worker wire contract is in [protocol v1](../../protocol/v1.md). Release
 artifacts and launcher behavior are in

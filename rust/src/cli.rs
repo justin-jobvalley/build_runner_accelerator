@@ -384,6 +384,15 @@ fn default_worker_count() -> usize {
     }
 }
 
+/// Reserve headroom for the compiler, analyzer helper and build worker.
+/// A missing memory probe is insufficient evidence for speculation.
+pub(crate) fn has_prewarm_capacity() -> bool {
+    std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() >= 8)
+        && available_memory_gib().is_some_and(|memory| {
+            memory.soft_gib >= 6.0 && memory.hard_gib.is_none_or(|limit| limit >= 6.0)
+        })
+}
+
 /// Available-memory reading: the host's instantaneous availability (soft)
 /// plus, when present, headroom under a hard cgroup memory limit. Only
 /// the soft reading may be overridden by the worker floor; the hard

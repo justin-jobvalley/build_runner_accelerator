@@ -65,6 +65,9 @@ pub struct WorkerPool {
     initialized_workers: usize,
     input_restrictions: BTreeMap<String, Vec<String>>,
     resolver_usage: BTreeMap<(String, String), bool>,
+    /// Scheduling hints from a successful batch on the sole resident. Never
+    /// used as dependency evidence or to avoid running a requested action.
+    resident_inputs: BTreeSet<String>,
     /// The current build's `asset-digests-v1` map (ADR 0054), staged into
     /// every worker client so each connection's next batch carries its
     /// delta. Replaced wholesale per build.
@@ -178,6 +181,7 @@ impl WorkerPool {
             initialized_workers: 0,
             input_restrictions: BTreeMap::new(),
             resolver_usage: BTreeMap::new(),
+            resident_inputs: BTreeSet::new(),
             asset_digests: None,
             retired_metrics: WorkerClientMetrics::default(),
             worker_starts,
@@ -345,6 +349,7 @@ impl WorkerPool {
         api_cutoff: &BTreeSet<String>,
     ) -> io::Result<()> {
         self.preflight_initialization = None;
+        self.resident_inputs.clear();
         let root = workspace.root();
         // Deferred filtered-watch pools materialize only when a build actually
         // reaches worker initialization. Ordinary callers retain eager start.
@@ -708,15 +713,11 @@ impl WorkerPool {
             return Ok(self.finish_batch(requests, results));
         }
 
-        // Resolver-backed batches share the on-disk byte store, so extra
-        // workers mostly duplicate each other's analysis warm-up instead of
-        // splitting useful work. Roughly half the pool is the measured sweet
-        // spot on the reference workspace; non-resolver batches keep the full
-        // pool. The pool itself is not shrunk: worker processes stay resident
-        // so a smaller limit does not discard their analysis state. The floor
-        // is two workers: at --jobs 2 a one-worker limit would serialize the
-        // resolver phase while the second worker idles, which is strictly
-        // worse than a little duplicated warm-up.
+        let probe_env = env::var("BUILD_RUNNER_ACCELERATOR_POOL_PROBE").ok();
+        let adaptive = adaptive_pool_enabled(probe_env.as_deref());
+        // New workers share the byte store but still have to walk the
+        // resident's dependency graph. Preserve the normal half-pool cap
+        // for independent work and never evict a warm worker for this hint.
         let worker_limit = if shared_analysis_cache_enabled()
             && homogeneous_resolver_usage_key(requests)
                 .map(|key| self.resolver_usage.get(&key).copied().unwrap_or(true))
@@ -724,6 +725,12 @@ impl WorkerPool {
         {
             match resolver_worker_cap() {
                 Some(cap) => cap.clamp(1, self.max_jobs),
+                None if adaptive
+                    && self.initialized_workers == 1
+                    && resident_covers_batch(&self.resident_inputs, requests) =>
+                {
+                    1
+                }
                 None => self.max_jobs.div_ceil(2).max(2.min(self.max_jobs)),
             }
         } else {
@@ -731,8 +738,6 @@ impl WorkerPool {
         };
         // Limit new processes only. Dispatch may still use a wider resident
         // prefix from an earlier phase, subject to the Resolver limit.
-        let probe_env = env::var("BUILD_RUNNER_ACCELERATOR_POOL_PROBE").ok();
-        let adaptive = adaptive_pool_enabled(probe_env.as_deref());
         let mut demand = initial_expansion_demand(requests.len(), worker_limit, adaptive);
         // A probe is a real lease. Keep each result private and in order
         // until the whole batch succeeds. Only probe a single warm resident
@@ -973,6 +978,23 @@ impl WorkerPool {
         {
             self.take_dep_graph();
         } else {
+            if self.initialized_workers == 1
+                && self.max_jobs > 1
+                && let Some(signature) = &self.initialized
+                && let Some(worker) = self.workers.first()
+                && worker.dep_graph.len() >= 2048
+            {
+                // Keep only root inputs from one large traversal, bounded
+                // independently of external package count and session age.
+                let prefix = format!("{}|", signature.package);
+                self.resident_inputs = worker
+                    .dep_graph
+                    .keys()
+                    .filter(|id| id.starts_with(&prefix))
+                    .take(4096)
+                    .cloned()
+                    .collect();
+            }
             self.record_resolver_usage(requests, &results);
         }
         results
@@ -1501,6 +1523,19 @@ pub(super) fn validate_memory_overlay(
     Ok(())
 }
 
+// A modest batch mostly covered by the resident's last large walk is
+// cheaper to dispatch there. Wider or unrelated batches can still expand.
+fn resident_covers_batch(inputs: &BTreeSet<String>, requests: &[BuildRequest]) -> bool {
+    (2..=128).contains(&requests.len())
+        && !inputs.is_empty()
+        && requests
+            .iter()
+            .filter(|r| inputs.contains(&r.input))
+            .count()
+            * 4
+            >= requests.len() * 3
+}
+
 /// Returns an instance key only when every request is the same normal builder
 /// instance; mixed or post-process requests cannot share resolver-use evidence.
 pub(super) fn homogeneous_resolver_usage_key(
@@ -1700,6 +1735,24 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use serde_json::json;
+
+    #[test]
+    fn resident_reuse_requires_a_bounded_batch_with_high_overlap() {
+        let requests: Vec<_> = (0..129)
+            .map(|i| {
+                let mut r = crate::tests::build_request(2, false);
+                r.input = format!("p|lib/{i}.dart");
+                r
+            })
+            .collect();
+        let mut inputs: BTreeSet<_> = requests[..3].iter().map(|r| r.input.clone()).collect();
+        assert!(!resident_covers_batch(&BTreeSet::new(), &requests[..4]));
+        assert!(resident_covers_batch(&inputs, &requests[..4]));
+        assert!(!resident_covers_batch(&inputs, &requests[..5]));
+        inputs.extend(requests.iter().map(|r| r.input.clone()));
+        assert!(resident_covers_batch(&inputs, &requests[..128]));
+        assert!(!resident_covers_batch(&inputs, &requests));
+    }
 
     #[test]
     fn expansion_and_resolver_participation_are_independent() {

@@ -120,6 +120,12 @@ impl AnalysisGraph {
         graph
     }
 
+    /// Only speculate on a large local cluster. This is a cost estimate,
+    /// never evidence of a resolver dependency.
+    pub fn has_large_cluster(&self) -> bool {
+        self.sizes.iter().any(|&size| size >= 128)
+    }
+
     pub fn prewarm_inputs(&self) -> Vec<String> {
         self.seeds.clone()
     }
@@ -226,6 +232,16 @@ mod tests {
             local_import("app", "lib/a.dart", "import '../out.dart';"),
             None
         );
+    }
+
+    #[test]
+    fn prewarm_needs_one_large_cluster() {
+        let mut graph = AnalysisGraph::default();
+        assert!(!graph.has_large_cluster());
+        graph.sizes = vec![127, 127];
+        assert!(!graph.has_large_cluster());
+        graph.sizes.push(128);
+        assert!(graph.has_large_cluster());
     }
 
     #[test]

@@ -164,6 +164,19 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         crate::worker_kernel::start_targeted_analysis_prewarm(
             &workspace.root,
             options.dart_binary.as_deref().unwrap_or("dart"),
+            || {
+                // A synchronous AOT compile leaves enough time to link
+                // dependencies. Kernel-first workers would wait on the gate.
+                options.command == "build"
+                    && options.worker.is_none()
+                    && !options.settings.force_jit
+                    && options.settings.build_filters.is_empty()
+                    && !crate::metrics::plan_only_enabled()
+                    && crate::cli::has_prewarm_capacity()
+                    && crate::worker_kernel::early_worker_kind(&workspace.root, true, false)
+                        == Some(crate::worker_kernel::EarlyWorkerKind::Aot)
+                    && workspace.scheduling_graph().has_large_cluster()
+            },
             || workspace.scheduling_graph().prewarm_inputs(),
         )
     } else {

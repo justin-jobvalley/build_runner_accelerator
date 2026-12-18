@@ -2315,11 +2315,11 @@ fn targeted_prewarm_inputs_keep_only_existing_lib_sources() {
 }
 
 #[test]
-fn targeted_prewarm_is_off_without_opt_in_and_never_scans() {
+fn targeted_prewarm_honors_overrides_and_defers_input_scans() {
     let _guard = PREWARM_TEST_LOCK.lock().unwrap();
     let name = "BUILD_RUNNER_ACCELERATOR_TARGETED_PREWARM";
     let previous = std::env::var_os(name);
-    for value in [None, Some("0"), Some("")] {
+    for value in [None, Some("0"), Some(""), Some("invalid")] {
         // SAFETY: serialized by PREWARM_TEST_LOCK.
         unsafe {
             match value {
@@ -2327,11 +2327,15 @@ fn targeted_prewarm_is_off_without_opt_in_and_never_scans() {
                 None => std::env::remove_var(name),
             }
         }
-        assert!(!super::targeted_prewarm_enabled());
+        assert!(!super::targeted_prewarm_enabled(|| false));
+        assert_eq!(super::targeted_prewarm_enabled(|| true), value.is_none());
         assert!(
-            super::start_targeted_analysis_prewarm(Path::new("/nonexistent"), "dart", || panic!(
-                "inputs must not be scanned when the prewarm is off"
-            ),)
+            super::start_targeted_analysis_prewarm(
+                Path::new("/nonexistent"),
+                "dart",
+                || false,
+                || panic!("inputs must not be scanned when the prewarm is off"),
+            )
             .is_none()
         );
     }
@@ -2339,11 +2343,16 @@ fn targeted_prewarm_is_off_without_opt_in_and_never_scans() {
     // and the shared prewarm window stays free.
     // SAFETY: serialized by PREWARM_TEST_LOCK.
     unsafe { std::env::set_var(name, "1") };
-    assert!(super::targeted_prewarm_enabled());
+    assert!(super::targeted_prewarm_enabled(|| panic!(
+        "explicit setting"
+    )));
     assert!(
-        super::start_targeted_analysis_prewarm(Path::new("/nonexistent"), "dart", || panic!(
-            "inputs must not be scanned without a helper script"
-        ),)
+        super::start_targeted_analysis_prewarm(
+            Path::new("/nonexistent"),
+            "dart",
+            || false,
+            || panic!("inputs must not be scanned without a helper script"),
+        )
         .is_none()
     );
     assert!(!ANALYSIS_PREWARM_ACTIVE.load(Ordering::SeqCst));
