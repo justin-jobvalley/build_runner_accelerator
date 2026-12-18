@@ -25,7 +25,11 @@ impl InputQueue {
     }
 
     pub fn take(&mut self, workers: usize) -> Option<Range<usize>> {
-        let size = self.batch.size(self.remaining(), workers);
+        self.take_at_most(workers, usize::MAX)
+    }
+
+    pub(crate) fn take_at_most(&mut self, workers: usize, limit: usize) -> Option<Range<usize>> {
+        let size = self.batch.size(self.remaining(), workers).min(limit);
         if size == 0 {
             return None;
         }

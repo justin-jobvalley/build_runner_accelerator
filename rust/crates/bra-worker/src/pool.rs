@@ -603,6 +603,7 @@ impl WorkerPool {
             &mut self.workers,
             target,
             requests.len(),
+            preferred_slots(workspace, requests, target),
             || {
                 let mut worker = WorkerClient::start(
                     workspace,
@@ -682,6 +683,11 @@ impl WorkerPool {
         }
         let (root, package, phase_count) = self.initialized_context()?;
 
+        if experiment("BUILD_RUNNER_ACCELERATOR_ANALYSIS_GRAPH") && shared_analysis_cache_enabled()
+        {
+            let _ = workspace.analysis_graph();
+        }
+
         // Serializing resolver-backed batches on one resident worker only pays
         // off while each worker's analysis state is process-local.
         if !shared_analysis_cache_enabled()
@@ -733,7 +739,27 @@ impl WorkerPool {
         // (or a homogeneous post-process batch when the pool still has room
         // to expand).
         let mut results = Vec::new();
-        if adaptive && self.max_jobs > 1 && self.initialized_workers >= 1 && probe_batch(requests) {
+        let smart_start = adaptive
+            && self.max_jobs > 1
+            && worker_limit > 1
+            && self.initialized_workers == 1
+            && (2..=16).contains(&requests.len())
+            && !requests[0].post_process
+            && probe_batch(requests)
+            && shared_analysis_cache_enabled()
+            && experiment("BUILD_RUNNER_ACCELERATOR_SMART_START")
+            && workspace.analysis_graph().is_some_and(|graph| {
+                graph.should_expand(requests.iter().map(|r| r.input.as_str()))
+            });
+        if smart_start {
+            // Let the resident start its first action while slot two starts.
+            // A small batch can still span several large resolver closures.
+            demand = 2;
+        } else if adaptive
+            && self.max_jobs > 1
+            && self.initialized_workers >= 1
+            && probe_batch(requests)
+        {
             let is_post_process = requests.first().is_some_and(|r| r.post_process);
             let run_small_probe = (2..=16).contains(&requests.len())
                 && self.workers.len() == 1
@@ -1123,6 +1149,7 @@ impl WorkerPool {
             &mut self.workers,
             worker_count,
             requests.len(),
+            preferred_slots(workspace, requests, worker_count),
             || unreachable!("resident dispatch never adds workers"),
             lease_runner(
                 workspace,
@@ -1550,6 +1577,26 @@ fn lease_runner<'a>(
         }
         worker.build_batch(workspace, batch, overlay, deleted_overlay, visibility)
     }
+}
+
+fn experiment(name: &str) -> bool {
+    env::var(name).as_deref() == Ok("1")
+}
+
+fn preferred_slots(
+    workspace: &dyn WorkerWorkspace,
+    requests: &[BuildRequest],
+    slots: usize,
+) -> Option<Vec<usize>> {
+    if slots < 2
+        || !shared_analysis_cache_enabled()
+        || !experiment("BUILD_RUNNER_ACCELERATOR_WORKER_AFFINITY")
+        || homogeneous_resolver_usage_key(requests).is_none()
+    {
+        return None;
+    }
+    let graph = workspace.analysis_graph()?;
+    graph.preferred_slots(requests.iter().map(|r| r.input.as_str()), slots)
 }
 
 // Resolve whether adaptive pool expansion is enabled from

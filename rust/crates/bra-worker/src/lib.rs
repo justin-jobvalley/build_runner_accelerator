@@ -1,3 +1,5 @@
+mod analysis_graph;
+pub use analysis_graph::AnalysisGraph;
 mod asset_request;
 mod asset_rpc;
 mod client;
@@ -21,6 +23,9 @@ use std::path::{Path, PathBuf};
 pub const ACCELERATOR_VERSION: &str = env!("BRA_ACCELERATOR_VERSION");
 
 pub trait WorkerWorkspace: Sync {
+    fn analysis_graph(&self) -> Option<&AnalysisGraph> {
+        None
+    }
     fn root(&self) -> &Path;
     fn root_package(&self) -> &str;
     fn input_restrictions(&self) -> BTreeMap<String, Vec<String>>;

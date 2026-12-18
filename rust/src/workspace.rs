@@ -35,6 +35,7 @@ pub struct Workspace {
     package_config_contents: Arc<String>,
     compiler_config_path: PathBuf,
     compiler_config_contents: Arc<String>,
+    analysis_graph: Arc<OnceLock<bra_worker::AnalysisGraph>>,
     asset_index: Arc<Mutex<BTreeMap<String, Arc<Vec<String>>>>>,
     find_assets_cache: Arc<Mutex<FindAssetsCache>>,
     // Lookup-only cache: iteration order is never observed, so a hash
@@ -131,6 +132,7 @@ impl Workspace {
             package_config_contents: original_contents,
             compiler_config_path: prepared.path,
             compiler_config_contents: compiler_contents,
+            analysis_graph: Arc::default(),
             asset_index: Arc::new(Mutex::new(BTreeMap::new())),
             find_assets_cache: Arc::new(Mutex::new(BTreeMap::new())),
             asset_read_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -525,6 +527,13 @@ impl Workspace {
         Ok(result)
     }
 
+    /// One scheduling snapshot per workspace, shared by early prewarm and
+    /// worker dispatch. Watch may retain stale hints without changing reads.
+    pub(crate) fn scheduling_graph(&self) -> &bra_worker::AnalysisGraph {
+        self.analysis_graph
+            .get_or_init(|| bra_worker::AnalysisGraph::scan(&self.root, &self.root_package))
+    }
+
     /// Clear the per-build index after Rust commits new generated/cache files.
     ///
     /// Worker requests during a build only observe filesystem state from before
@@ -611,6 +620,10 @@ impl bra_telemetry::WorkspaceReadSource for Workspace {
 }
 
 impl bra_worker::WorkerWorkspace for Workspace {
+    fn analysis_graph(&self) -> Option<&bra_worker::AnalysisGraph> {
+        Some(self.scheduling_graph())
+    }
+
     fn root(&self) -> &Path {
         &self.root
     }

@@ -1,6 +1,7 @@
 //! One lease controller for resident and concurrently initializing processes.
 use crate::scheduling::InputQueue;
 use bra_model::protocol::BuildResult;
+use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,6 +23,7 @@ pub(super) fn run<W: Send>(
     residents: &mut [W],
     slots: usize,
     total: usize,
+    affinity: Option<Vec<usize>>,
     start: impl Fn() -> io::Result<W> + Sync,
     execute: impl Fn(&mut W, Range<usize>, Option<Instant>) -> io::Result<Vec<BuildResult>> + Sync,
 ) -> io::Result<(Vec<BuildResult>, Vec<W>)> {
@@ -77,8 +79,10 @@ pub(super) fn run<W: Send>(
             })?);
         }
         drop(tx);
-        let mut outcome = catch_unwind(AssertUnwindSafe(|| drive(total, active, &senders, rx)))
-            .unwrap_or_else(|_| Err(io::Error::other("input controller panicked")));
+        let mut outcome = catch_unwind(AssertUnwindSafe(|| {
+            drive(total, active, affinity, &senders, rx)
+        }))
+        .unwrap_or_else(|_| Err(io::Error::other("input controller panicked")));
         // A late startup failure must fail the build even if a resident
         // finished the last request before the failure event arrived.
         drop(senders);
@@ -98,14 +102,55 @@ pub(super) fn run<W: Send>(
     })
 }
 
+// Retain contiguous leases and the existing per-batch timing estimate.
+// When the preferred lane is empty, steal work instead of waiting for it.
+struct Lanes(Vec<VecDeque<Range<usize>>>);
+
+impl Lanes {
+    fn new(owners: Vec<usize>, slots: usize) -> Self {
+        let mut lanes: Vec<VecDeque<Range<usize>>> = vec![VecDeque::new(); slots];
+        for (i, owner) in owners.into_iter().enumerate() {
+            let lane = &mut lanes[owner];
+            if let Some(last) = lane.back_mut()
+                && last.end == i
+            {
+                last.end += 1;
+            } else {
+                lane.push_back(i..i + 1);
+            }
+        }
+        Self(lanes)
+    }
+
+    fn take(&mut self, slot: usize, queue: &mut InputQueue) -> Option<Range<usize>> {
+        let slots = self.0.len();
+        let index = if !self.0[slot].is_empty() {
+            slot
+        } else {
+            self.0.iter().position(|lane| !lane.is_empty())?
+        };
+        let lane = &mut self.0[index];
+        let head = lane.front_mut()?;
+        let size = queue.take_at_most(slots, head.len())?.len();
+        let start = head.start;
+        head.start += size;
+        if head.start == head.end {
+            lane.pop_front();
+        }
+        Some(start..start + size)
+    }
+}
+
 fn drive(
     total: usize,
     active: usize,
+    affinity: Option<Vec<usize>>,
     senders: &[mpsc::SyncSender<Lease>],
     events: mpsc::Receiver<Event>,
 ) -> io::Result<Vec<BuildResult>> {
     let slots = senders.len();
     let mut queue = InputQueue::new(total);
+    let mut lanes = affinity.map(|owners| Lanes::new(owners, slots));
     let mut ready = vec![false; slots];
     ready[..active].fill(true);
     let mut running = vec![None; slots];
@@ -117,7 +162,10 @@ fn drive(
         for index in 0..slots {
             if ready[index]
                 && running[index].is_none()
-                && let Some(range) = queue.take(slots)
+                && let Some(range) = match &mut lanes {
+                    Some(lanes) => lanes.take(index, &mut queue),
+                    None => queue.take(slots),
+                }
             {
                 senders[index]
                     .send((range.clone(), bra_telemetry::enabled().then(Instant::now)))
@@ -188,6 +236,48 @@ mod tests {
     }
 
     #[test]
+    fn affinity_steals_without_repeating_or_losing_an_input() {
+        let owners = vec![0, 1, 1, 0, 1, 0, 1, 1];
+        let mut queue = InputQueue::new(owners.len());
+        let mut lanes = Lanes::new(owners, 2);
+        assert_eq!(lanes.take(0, &mut queue), Some(0..1));
+        assert_eq!(lanes.take(0, &mut queue), Some(3..4));
+        assert_eq!(lanes.take(1, &mut queue), Some(1..2));
+        let mut seen = vec![0, 3, 1];
+        queue.observe(Duration::from_millis(1), 1);
+        while let Some(range) = lanes.take(0, &mut queue) {
+            seen.extend(range);
+        }
+        seen.sort();
+        assert_eq!(seen, (0..8).collect::<Vec<_>>());
+        assert_eq!(queue.remaining(), 0);
+    }
+
+    #[test]
+    fn affinity_returns_results_in_original_order() {
+        let barrier = Barrier::new(2);
+        let (values, _) = run(
+            &mut [0, 1],
+            2,
+            5,
+            Some(vec![1, 0, 1, 0, 1]),
+            || unreachable!(),
+            |slot, range, _| {
+                if range.start < 2 {
+                    assert_ne!(range.start, *slot);
+                    barrier.wait();
+                }
+                Ok(success(range))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            values.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4]
+        );
+    }
+
+    #[test]
     fn resident_works_during_startup_and_results_stay_in_order() {
         let starting = Barrier::new(2);
         let joined = Barrier::new(2);
@@ -195,6 +285,7 @@ mod tests {
             &mut [false],
             2,
             16,
+            None,
             || {
                 starting.wait();
                 Ok(true)
@@ -226,6 +317,7 @@ mod tests {
             &mut [()],
             2,
             2,
+            None,
             || {
                 finished.wait();
                 Err(io::Error::other("handshake rejected"))
@@ -257,6 +349,7 @@ mod tests {
             &mut workers,
             2,
             4,
+            None,
             || {
                 gate.wait();
                 Ok(Slot(&dropped))
@@ -281,6 +374,7 @@ mod tests {
                 &mut [()],
                 2,
                 10,
+                None,
                 || Ok(()),
                 |_, _, _| {
                     assert!(!panic, "worker panic");
