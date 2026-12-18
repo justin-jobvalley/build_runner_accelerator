@@ -157,6 +157,21 @@ pub(crate) fn manifest_prewarm_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// `BUILD_RUNNER_ACCELERATOR_TARGETED_PREWARM=1` opts into one JIT analyzer
+/// process that links the highest-coverage root-package entrypoints into the
+/// shared byte store while a cold build generates its manifest and prepares
+/// workers. Absent or any other value keeps it off.
+pub(crate) fn targeted_prewarm_enabled() -> bool {
+    env::var("BUILD_RUNNER_ACCELERATOR_TARGETED_PREWARM")
+        .map(|value| {
+            matches!(
+                value.to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 /// Whether to auto-spawn one summary-only shard while the worker AOT
 /// compiles. The only first-touch cost that measured faster under prewarm
 /// was the shared SDK summary (`~1-3s` of duplicated `buildSdkSummary` work

@@ -147,6 +147,17 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         recovery::require_clean_verification(&graph_path(&workspace))?;
     }
     let loaded_graph = LoadedGraph::load(&workspace)?;
+    // Keep ownership through execution, including the manifest and worker
+    // startup windows. Unwinding or returning early reaps the helper.
+    let _warm = if !options.settings.only_check && !graph_path(&workspace).exists() {
+        crate::worker_kernel::start_targeted_analysis_prewarm(
+            &workspace.root,
+            options.dart_binary.as_deref().unwrap_or("dart"),
+            || workspace.scheduling_graph().prewarm_inputs(),
+        )
+    } else {
+        None
+    };
     let selection = crate::wall::Span::new("manifest_select");
     let build_config = prepare_native_frontend(options, &workspace, &loaded_graph.state)?;
     drop(selection);

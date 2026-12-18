@@ -25,11 +25,15 @@ import 'dart:io';
 import 'package:build_runner_accelerator/src/compiler_package_config.dart';
 
 import 'package:analyzer/dart/analysis/features.dart';
+import 'package:analyzer/dart/analysis/results.dart';
 import 'package:analyzer/file_system/file_system.dart' show ResourceProvider;
 import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:analyzer/source/file_source.dart';
 // ignore: implementation_imports
 import 'package:analyzer/src/clients/build_resolvers/build_resolvers.dart';
+// ignore: implementation_imports
+import 'package:analyzer/src/dart/analysis/byte_store.dart'
+    show MemoryByteStore;
 // ignore: implementation_imports
 import 'package:analyzer/src/dart/analysis/file_content_cache.dart';
 import 'package:build/experiments.dart';
@@ -42,7 +46,7 @@ import 'package:build_runner_accelerator/src/sdk_summary_lock.dart'
     show sharedSdkSummaryPath;
 import 'package:build_runner_accelerator/src/worker_analysis_options.dart';
 import 'package:build_runner_accelerator/src/worker_resolvers.dart'
-    show sharedAnalysisByteStore;
+    show sharedAnalysisByteStore, sharedAnalysisStartupGate;
 import 'package:package_config/package_config.dart' as package_config;
 import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
@@ -92,6 +96,9 @@ Future<void> main(List<String> args) async {
   var shards = 1;
   var warmDirs = _defaultWarmDirs;
   final packageRoots = <String>[];
+  // Targeted mode: link only these root-relative entrypoints (in order).
+  final inputs = <String>[];
+  var exitWithParent = false;
   for (var i = 0; i < args.length; i++) {
     switch (args[i]) {
       case '--shard':
@@ -106,6 +113,10 @@ Future<void> main(List<String> args) async {
             .toList();
       case '--package-root':
         packageRoots.add(args[++i]);
+      case '--input':
+        inputs.add(args[++i]);
+      case '--exit-with-parent':
+        exitWithParent = true;
     }
   }
 
@@ -113,7 +124,15 @@ Future<void> main(List<String> args) async {
   // Belt-and-suspenders bound if the launcher is killed without reaping us.
   // Must be cancelled on the normal path — a live Timer keeps the isolate's
   // event loop (and the process) alive.
-  final watchdog = Timer(const Duration(minutes: 5), () => exit(0));
+  final watchdog = Timer(
+    Duration(minutes: inputs.isEmpty ? 5 : 2),
+    () => exit(0),
+  );
+  // The launcher keeps our stdin pipe open for as long as it lives. `exit`
+  // runs between event-loop turns, never inside a synchronous store write.
+  final parent = exitWithParent
+      ? stdin.listen((_) {}, onDone: () => exit(0), onError: (_) => exit(0))
+      : null;
   // `packageConfigUri` initializes itself from `Isolate.packageConfigSync`;
   // the launcher passes the workspace config via `--packages`.
   if (hasCompilerPackageConfig('.')) {
@@ -127,9 +146,10 @@ Future<void> main(List<String> args) async {
     Uri.parse(buildProcessState.packageConfigUri),
   );
   final sdkSummary = await sharedSdkSummaryPath(packages: packageConfig);
-  if (warmDirs.isEmpty) {
+  if (warmDirs.isEmpty && inputs.isEmpty) {
     watchdog.cancel();
     stderr.writeln('prewarm[$shard]: SDK summary ready');
+    await parent?.cancel();
     return;
   }
   final sdkSummaryBytes = await File(sdkSummary.path).readAsBytes();
@@ -138,6 +158,18 @@ Future<void> main(List<String> args) async {
   String packageDir(package_config.Package package) =>
       p.fromUri(package.root).toString();
 
+  final byteStore = sharedAnalysisByteStore(sdkSummaryBytes, packageConfig);
+  final gate = sharedAnalysisStartupGate(byteStore);
+  if (inputs.isNotEmpty && byteStore is MemoryByteStore) {
+    // Disabled or unwritable shared store: linking would be thrown away.
+    watchdog.cancel();
+    await parent?.cancel();
+    return;
+  }
+  final uriResolver = _PackageUriResolver(provider, {
+    for (final package in packageConfig.packages)
+      package.name: p.join(packageDir(package), 'lib'),
+  });
   final driver = createAnalysisDriver(
     resourceProvider: provider,
     fileContentCache: FileContentCache.ephemeral(provider),
@@ -148,12 +180,7 @@ Future<void> main(List<String> args) async {
         flags: enabledExperiments,
       ),
     ),
-    uriResolvers: [
-      _PackageUriResolver(provider, {
-        for (final package in packageConfig.packages)
-          package.name: p.join(packageDir(package), 'lib'),
-      }),
-    ],
+    uriResolvers: [uriResolver],
     packages: Packages({
       for (final package in packageConfig.packages)
         package.name: Package(
@@ -169,9 +196,45 @@ Future<void> main(List<String> args) async {
           libFolder: provider.getFolder(p.join(packageDir(package), 'lib')),
         ),
     }),
-    byteStore: sharedAnalysisByteStore(sdkSummaryBytes, packageConfig),
+    byteStore: byteStore,
   );
   final session = driver.currentSession;
+
+  if (inputs.isNotEmpty) {
+    // Own the startup gate while linking, exactly like the first worker
+    // action would: contending workers wait for these bundles instead of
+    // linking the same closure. No lease means the store is already warm or
+    // a worker is linking; either way there is nothing useful left to do.
+    final lease = await gate?.acquire(timeout: Duration.zero);
+    if (gate != null && lease == null) {
+      stderr.writeln('prewarm[targeted]: store warm or busy, skipping');
+    } else {
+      final stopwatch = Stopwatch()..start();
+      var linked = 0;
+      try {
+        for (final input in inputs) {
+          final uri = uriResolver.pathToUri(p.normalize(p.join(root, input)));
+          if (uri == null) continue;
+          try {
+            // Element linking only: resolved bodies are never stored.
+            final result = await session.getLibraryByUri(uri.toString());
+            if (result is LibraryElementResult) linked++;
+          } on Object {
+            // Parts and unreadable sources miss; workers link them.
+          }
+        }
+      } finally {
+        lease?.release();
+      }
+      stderr.writeln(
+        'prewarm[targeted]: linked $linked/${inputs.length} entrypoints in '
+        '${stopwatch.elapsedMilliseconds}ms',
+      );
+    }
+    watchdog.cancel();
+    await parent?.cancel();
+    return;
+  }
 
   final scanRoots = packageRoots.isEmpty
       ? [root]
@@ -212,6 +275,7 @@ Future<void> main(List<String> args) async {
     }
   }
   watchdog.cancel();
+  await parent?.cancel();
   stderr.writeln(
     'prewarm[$shard]: done, $warmed files in ${stopwatch.elapsed.inSeconds}s',
   );

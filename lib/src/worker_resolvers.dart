@@ -404,6 +404,11 @@ const _byteStoreEnv = 'BUILD_RUNNER_ACCELERATOR_BYTE_STORE';
 final _sharedByteStores = <String, ByteStore>{};
 final _sharedStartupGates = <ByteStore, AnalysisStartupGate>{};
 
+/// The startup gate of a store returned by [sharedAnalysisByteStore], or null
+/// when the store is in memory or single-flight linking is disabled.
+AnalysisStartupGate? sharedAnalysisStartupGate(ByteStore store) =>
+    _sharedStartupGates[store];
+
 /// A [ByteStore] shared between workers and across builds.
 ///
 /// Analyzer byte-store keys are content- and version-addressed (salt,

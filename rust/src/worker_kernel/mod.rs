@@ -26,6 +26,7 @@ pub(crate) use policy::{
     BACKGROUND_AOT_AFTER_EXIT_ENV, BACKGROUND_AOT_HELPER_ENV, BACKGROUND_AOT_LOCK_ENV,
     BACKGROUND_AOT_LOCK_TOKEN_ENV, analysis_prewarm_enabled, apply_default_worker_aot_policy,
     background_aot_requested, env_flag_disabled, manifest_prewarm_enabled,
+    targeted_prewarm_enabled,
 };
 #[cfg(test)]
 pub(crate) use shared_cache::aot_cache_key;
@@ -687,6 +688,98 @@ impl Drop for AnalysisPrewarm {
         }
         ANALYSIS_PREWARM_ACTIVE.store(false, Ordering::Release);
     }
+}
+
+/// At most this many entrypoints are linked by the targeted prewarmer.
+const TARGETED_PREWARM_MAX_INPUTS: usize = 3;
+
+/// Keep only root-relative `lib/**.dart` files that exist under `root`.
+/// The list reaches a child command line, so reject anything that could
+/// leave the package or be read as an option.
+fn targeted_prewarm_inputs(root: &Path, inputs: Vec<String>) -> Vec<String> {
+    let mut accepted: Vec<String> = Vec::new();
+    for input in inputs {
+        let valid = input.starts_with("lib/")
+            && input.ends_with(".dart")
+            && !input.contains('\\')
+            && input
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..");
+        if !valid || accepted.contains(&input) || !root.join(&input).is_file() {
+            continue;
+        }
+        accepted.push(input);
+        if accepted.len() == TARGETED_PREWARM_MAX_INPUTS {
+            break;
+        }
+    }
+    accepted
+}
+
+/// Start one speculative child only on a cold shared store. A stale
+/// fingerprint can suppress speculation but cannot change a resolver read.
+pub(crate) fn start_targeted_analysis_prewarm(
+    root: &Path,
+    dart_binary: &str,
+    inputs: impl FnOnce() -> Vec<String>,
+) -> Option<AnalysisPrewarm> {
+    if !targeted_prewarm_enabled()
+        || env_flag_disabled("BUILD_RUNNER_ACCELERATOR_ANALYSIS_PREWARM")
+        || !crate::worker::shared_analysis_cache_enabled()
+        || shared_cache_root(root)?
+            .join("byte_store/sdk-fingerprint-v1")
+            .exists()
+    {
+        return None;
+    }
+    let script = prewarm_script_path(root)?;
+    let package_config = crate::runner_compatibility::package_config(root).ok()?;
+    let inputs = targeted_prewarm_inputs(root, inputs());
+    if inputs.is_empty()
+        || ANALYSIS_PREWARM_ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return None;
+    }
+    let mut guard = AnalysisPrewarm {
+        children: Vec::new(),
+    };
+    let child =
+        targeted_analysis_prewarm_command(root, dart_binary, &script, &package_config, &inputs)
+            .spawn()
+            .map_err(|error| eprintln!("targeted prewarm unavailable: {error}"))
+            .ok()?;
+    guard.children.push(child);
+    eprintln!(
+        "analysis prewarm[targeted]: linking {} entrypoint(s)",
+        inputs.len()
+    );
+    Some(guard)
+}
+
+fn targeted_analysis_prewarm_command(
+    root: &Path,
+    dart_binary: &str,
+    script: &Path,
+    package_config: &Path,
+    inputs: &[String],
+) -> Command {
+    let mut command = Command::new(dart_binary);
+    command
+        .arg(format!("--packages={}", package_config.display()))
+        .arg(script)
+        .arg("--exit-with-parent");
+    for input in inputs {
+        command.arg("--input").arg(input);
+    }
+    command
+        .current_dir(root)
+        // Held open by the frontend: EOF tells the child its parent is gone.
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    command
 }
 
 fn prewarm_script_path(root: &Path) -> Option<PathBuf> {

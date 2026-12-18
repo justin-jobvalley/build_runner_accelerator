@@ -2278,3 +2278,108 @@ printf '%s: %s\n' "$(esc "$out")" "$(esc "$src")" > "$depfile"
         std::panic::resume_unwind(payload);
     }
 }
+
+#[test]
+fn targeted_prewarm_inputs_keep_only_existing_lib_sources() {
+    let root = std::env::temp_dir().join(format!(
+        "build-runner-accelerator-targeted-inputs-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(root.join("lib/src")).unwrap();
+    for name in ["a.dart", "b.dart", "c.dart", "d.dart", "src/e.dart"] {
+        fs::write(root.join("lib").join(name), "").unwrap();
+    }
+    fs::write(root.join("outside.dart"), "").unwrap();
+    let inputs = [
+        "lib/missing.dart",
+        "lib/../outside.dart",
+        "/lib/a.dart",
+        "--input",
+        "test/a.dart",
+        "lib\\a.dart",
+        "lib//a.dart",
+        "lib/a.txt",
+        "lib/src/e.dart",
+        "lib/a.dart",
+        "lib/a.dart",
+        "lib/b.dart",
+        "lib/c.dart",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    assert_eq!(
+        super::targeted_prewarm_inputs(&root, inputs),
+        ["lib/src/e.dart", "lib/a.dart", "lib/b.dart"]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn targeted_prewarm_is_off_without_opt_in_and_never_scans() {
+    let _guard = PREWARM_TEST_LOCK.lock().unwrap();
+    let name = "BUILD_RUNNER_ACCELERATOR_TARGETED_PREWARM";
+    let previous = std::env::var_os(name);
+    for value in [None, Some("0"), Some("")] {
+        // SAFETY: serialized by PREWARM_TEST_LOCK.
+        unsafe {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        assert!(!super::targeted_prewarm_enabled());
+        assert!(
+            super::start_targeted_analysis_prewarm(Path::new("/nonexistent"), "dart", || panic!(
+                "inputs must not be scanned when the prewarm is off"
+            ),)
+            .is_none()
+        );
+    }
+    // Opted in but without a resolvable helper script: still nothing starts
+    // and the shared prewarm window stays free.
+    // SAFETY: serialized by PREWARM_TEST_LOCK.
+    unsafe { std::env::set_var(name, "1") };
+    assert!(super::targeted_prewarm_enabled());
+    assert!(
+        super::start_targeted_analysis_prewarm(Path::new("/nonexistent"), "dart", || panic!(
+            "inputs must not be scanned without a helper script"
+        ),)
+        .is_none()
+    );
+    assert!(!ANALYSIS_PREWARM_ACTIVE.load(Ordering::SeqCst));
+    // SAFETY: serialized by PREWARM_TEST_LOCK.
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
+#[test]
+fn targeted_prewarm_command_pipes_stdin_and_passes_inputs_in_order() {
+    let command = super::targeted_analysis_prewarm_command(
+        Path::new("/workspace"),
+        "dart",
+        Path::new("/pkg/bin/prewarm_analysis.dart"),
+        Path::new("/workspace/.dart_tool/package_config.json"),
+        &["lib/main.dart".to_owned(), "lib/app.dart".to_owned()],
+    );
+    let args: Vec<String> = command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "--packages=/workspace/.dart_tool/package_config.json",
+            "/pkg/bin/prewarm_analysis.dart",
+            "--exit-with-parent",
+            "--input",
+            "lib/main.dart",
+            "--input",
+            "lib/app.dart",
+        ]
+    );
+    assert_eq!(command.get_current_dir(), Some(Path::new("/workspace")));
+}
