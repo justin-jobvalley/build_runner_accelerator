@@ -87,6 +87,7 @@ Benchmarks and mechanical refactors do not need one.
 | [0073](0073-process-pool-expansion.md) | Demand-based streaming expansion for process workers |
 | [0074](0074-worker-and-sdk-cache-inputs.md) | Share compiled workers and SDK summaries by their inputs |
 | [0075](0075-dependency-aware-worker-scheduling.md) | Dependency-aware scheduling experiments |
+| [0076](0076-hermetic-ci-reuse.md) | Configuration and build result reuse for isolated CI |
 
 The worker wire contract is in [protocol v1](../../protocol/v1.md). Release
 artifacts and launcher behavior are in

@@ -8,6 +8,7 @@ mod part_directive;
 mod planning;
 mod prefilter;
 pub(crate) mod recovery;
+mod result_cache;
 mod results;
 pub(crate) mod shared_parts;
 mod snapshot;
@@ -147,6 +148,15 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         recovery::require_clean_verification(&graph_path(&workspace))?;
     }
     let loaded_graph = LoadedGraph::load(&workspace)?;
+    let cache = result_cache::ResultCache::probe(options, &workspace);
+    if let Some(cache) = &cache {
+        if let Some(count) = cache.restore()? {
+            eprintln!("Hermetic build cache: hit");
+            print_result_line(false, count, started);
+            return Ok(());
+        }
+        eprintln!("Hermetic build cache: miss");
+    }
     // Keep ownership through execution, including the manifest and worker
     // startup windows. Unwinding or returning early reaps the helper.
     let _warm = if !options.settings.only_check && !graph_path(&workspace).exists() {
@@ -161,7 +171,7 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
     let selection = crate::wall::Span::new("manifest_select");
     let build_config = prepare_native_frontend(options, &workspace, &loaded_graph.state)?;
     drop(selection);
-    run_with_config_session(
+    let state = run_with_config_session(
         options,
         None,
         workspace,
@@ -170,8 +180,13 @@ pub(crate) fn run(options: &Options) -> io::Result<()> {
         true,
         &crate::watch::WatchChanges::default(),
         started,
-    )
-    .map(|_| ())
+    )?;
+    if let (Some(cache), Some(state)) = (cache, state)
+        && let Err(error) = cache.save(&state)
+    {
+        eprintln!("Hermetic build cache: unable to store result: {error}");
+    }
+    Ok(())
 }
 
 #[expect(
