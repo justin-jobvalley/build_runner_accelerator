@@ -25,6 +25,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Instant;
 
+// Include the exact tuning option in the worker cache key (ADR 0082).
+pub(super) const AOT_INLINING: &str = "--extra-gen-snapshot-options=--inlining_depth_threshold=2";
+
+pub(super) fn rejected_inlining_option(diagnostics: &[u8]) -> bool {
+    String::from_utf8_lossy(diagnostics).lines().any(|line| {
+        line.contains("Unrecognized flags: inlining_depth_threshold")
+            || line.contains("Could not find an option named \"extra-gen-snapshot-options\"")
+    })
+}
+
 pub(super) struct AotContext {
     pub(super) workspace: Workspace,
     pub(super) sdk_root: PathBuf,
@@ -452,16 +462,28 @@ pub(super) fn prepare_worker_aot_with_mode(
     let compile_started = std::time::SystemTime::now();
     let compile_start = Instant::now();
     let compile = crate::wall::Span::new("worker_aot_compile");
-    let output = Command::new(dart_binary)
-        .args(["--suppress-analytics", "compile", "exe"])
-        .arg(format!("--packages={}", package_config.path.display()))
-        .arg(format!("--depfile={}", temp_depfile.display()))
-        .arg(compiled_worker_path)
-        .arg("-o")
-        .arg(&temp_aot)
-        .current_dir(&context.workspace.root)
-        .output()
-        .map_err(|error| aot_compile_error(&context.worker_path, error))?;
+    let run_compiler = |option: Option<&str>| {
+        Command::new(dart_binary)
+            .args(["--suppress-analytics", "compile", "exe"])
+            .args(option)
+            .arg(format!("--packages={}", package_config.path.display()))
+            .arg(format!("--depfile={}", temp_depfile.display()))
+            .arg(compiled_worker_path)
+            .arg("-o")
+            .arg(&temp_aot)
+            .current_dir(&context.workspace.root)
+            .output()
+            .map_err(|error| aot_compile_error(&context.worker_path, error))
+    };
+    let mut output = run_compiler(Some(AOT_INLINING))?;
+    // The VM flag is internal. Retry only when this SDK rejects the option.
+    if !output.status.success()
+        && (rejected_inlining_option(&output.stderr) || rejected_inlining_option(&output.stdout))
+    {
+        remove_if_present(&temp_aot);
+        remove_if_present(&temp_depfile);
+        output = run_compiler(None)?;
+    }
     drop(compile);
     relay_compiler_stderr(&output.stderr);
     drop(analysis_prewarm);

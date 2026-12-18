@@ -182,6 +182,7 @@ fn aot_key_tracks_compiler_inputs_but_ignores_manifest_only_changes() {
     let key = || super::aot_cache_key(&workspace, &worker, &root.join("sdk"));
     let lock = root.join("pubspec.lock");
     let missing = key().unwrap();
+    assert!(missing.ends_with(super::compile::AOT_INLINING));
     fs::write(&lock, "").unwrap();
     assert_ne!(missing, key().unwrap());
     fs::write(&lock, "packages:\n  first: 1\n").unwrap();
@@ -2391,4 +2392,19 @@ fn targeted_prewarm_command_pipes_stdin_and_passes_inputs_in_order() {
         ]
     );
     assert_eq!(command.get_current_dir(), Some(Path::new("/workspace")));
+}
+
+#[test]
+fn retry_only_unsupported_worker_inlining_flags() {
+    use super::compile::rejected_inlining_option;
+    assert!(rejected_inlining_option(
+        b"Setting VM flags failed: Unrecognized flags: inlining_depth_threshold\nError: AOT compilation failed"
+    ));
+    assert!(rejected_inlining_option(
+        br#"Could not find an option named "extra-gen-snapshot-options"."#
+    ));
+    assert!(!rejected_inlining_option(
+        b"Unrecognized flags: some_other_flag"
+    ));
+    assert!(!rejected_inlining_option(b"Error: AOT compilation failed"));
 }

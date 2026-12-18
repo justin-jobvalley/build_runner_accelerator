@@ -323,13 +323,14 @@ pub(super) fn aot_cache_key_with_worker_digest(
     // hit must also validate the executable and all depfile inputs below.
     let resolution = workspace.worker_resolution_fingerprint()?;
     Ok(format!(
-        "build-runner-accelerator-aot-{AOT_CACHE_KEY_VERSION}-{}-{}-sdk{}-allowed{}-resolution{}-worker{}",
+        "build-runner-accelerator-aot-{AOT_CACHE_KEY_VERSION}-{}-{}-sdk{}-allowed{}-resolution{}-worker{}-options{}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         sdk_version,
         allowed_experiments,
         resolution,
         worker_digest,
+        super::compile::AOT_INLINING,
     ))
 }
 
