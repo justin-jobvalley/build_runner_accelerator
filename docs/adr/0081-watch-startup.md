@@ -41,6 +41,19 @@ was decoded losslessly. Keep the existing fallback for partial contents,
 leading byte order marks and missing evidence. These optimizations supply
 no graph evidence, waive no actions and never publish speculative output.
 
+The worker can retain immutable parsed directives under the same exact
+keys after successful storage or lookup. Limit the resident map to 8,192
+entries and 65,536 dependency edges. Every hit still runs the phase read
+to feed the current Analyzer. A disabled dependency cache retains nothing.
+
+A generator may rewrite an unchanged source while a user edits a model.
+For a burst of two to eight Dart paths, compare regular files up to 256 KiB
+with their committed digests after a successful build. Use the existing
+15 ms quiet window if exactly one path remains unmatched. Count missing
+evidence as a possible change. Keep the 200 ms default for other bursts
+and respect explicit intervals. Keep every path in the scan, including
+the ones that matched. The comparison only selects a timer.
+
 ## Validation
 
 Test source selection and limits, capability parsing, changed digests,

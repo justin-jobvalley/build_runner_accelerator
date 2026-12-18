@@ -579,13 +579,46 @@ fn watch_warmup_sources<'a>(
     Some((entry, sources))
 }
 
-fn quiet_window(interval_ms: Option<u64>, paths: &BTreeSet<PathBuf>) -> Duration {
-    let single_dart = paths.len() == 1
+// A generator can rewrite an unchanged Dart source during startup. Keep
+// every path for the scan, but don't charge a single edit the burst delay.
+fn quiet_window(
+    interval_ms: Option<u64>,
+    paths: &BTreeSet<PathBuf>,
+    committed: Option<(&WatchPaths, &GraphState)>,
+) -> Duration {
+    if let Some(ms) = interval_ms {
+        return Duration::from_millis(ms);
+    }
+    let short = (1..=8).contains(&paths.len())
         && paths
-            .first()
-            .and_then(|path| path.extension())
-            .is_some_and(|ext| ext == "dart");
-    Duration::from_millis(interval_ms.unwrap_or(if single_dart { 15 } else { 200 }))
+            .iter()
+            .all(|p| p.extension().is_some_and(|ext| ext == "dart"))
+        && (paths.len() == 1
+            || committed.is_some_and(|(workspace, graph)| {
+                paths
+                    .iter()
+                    .filter(|path| !matches_committed_source(path, workspace, graph))
+                    .take(2)
+                    .count()
+                    == 1
+            }));
+    Duration::from_millis(if short { 15 } else { 200 })
+}
+
+fn matches_committed_source(path: &Path, workspace: &WatchPaths, graph: &GraphState) -> bool {
+    let Some((package, root)) = workspace.package_for_path(path) else {
+        return false;
+    };
+    let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return false;
+    };
+    let id = format!("{package}|{}", relative.replace('\\', "/"));
+    graph.assets.get(&id).is_some_and(|asset| {
+        asset.exists
+            && asset.size <= 256 * 1024
+            && fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == asset.size)
+            && fs::read(path).is_ok_and(|bytes| crate::digest::digest_bytes(&bytes) == asset.digest)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -627,7 +660,10 @@ fn wait_for_relevant_event(
         // deadline caps the total wait, so sustained unrelated writes (for
         // example a background AOT compile under .dart_tool) cannot starve
         // the rebuild.
-        let debounce = quiet_window(debounce_ms, &changed_paths);
+        let committed = previous_state
+            .filter(|_| last_build_succeeded)
+            .map(|graph| (workspace, graph));
+        let debounce = quiet_window(debounce_ms, &changed_paths, committed);
         let deadline = Instant::now() + debounce.saturating_mul(8).max(Duration::from_secs(2));
         let mut quiet_until = Instant::now() + debounce;
         loop {
@@ -654,7 +690,8 @@ fn wait_for_relevant_event(
                         changed_paths
                             .extend(event.paths.iter().map(|path| normalized_watch_path(path)));
                         added_paths.extend(added_event_paths(&event));
-                        quiet_until = Instant::now() + quiet_window(debounce_ms, &changed_paths);
+                        quiet_until =
+                            Instant::now() + quiet_window(debounce_ms, &changed_paths, committed);
                     }
                 }
                 Ok(Err(_)) => {}
@@ -1001,15 +1038,43 @@ mod manifest_tests {
     #[test]
     fn only_a_single_dart_path_shortens_the_default_quiet_window() {
         let mut paths = BTreeSet::from([PathBuf::from("lib/model.dart")]);
-        assert_eq!(quiet_window(None, &paths).as_millis(), 15);
-        assert_eq!(quiet_window(Some(200), &paths).as_millis(), 200);
+        assert_eq!(quiet_window(None, &paths, None).as_millis(), 15);
+        assert_eq!(quiet_window(Some(200), &paths, None).as_millis(), 200);
         paths.insert(PathBuf::from("lib/other.dart"));
-        assert_eq!(quiet_window(None, &paths).as_millis(), 200);
-        assert_eq!(quiet_window(Some(30), &paths).as_millis(), 30);
+        assert_eq!(quiet_window(None, &paths, None).as_millis(), 200);
+        assert_eq!(quiet_window(Some(30), &paths, None).as_millis(), 30);
         assert_eq!(
-            quiet_window(None, &BTreeSet::from([PathBuf::from("build.yaml")])).as_millis(),
+            quiet_window(None, &BTreeSet::from([PathBuf::from("build.yaml")]), None).as_millis(),
             200
         );
+    }
+
+    #[test]
+    fn unchanged_dart_rewrite_does_not_delay_a_distinct_edit() {
+        let (_dir, workspace) =
+            crate::test_support::TempDir::workspace("watch-rewrite", "app").unwrap();
+        let workspace = WatchPaths::new(&workspace);
+        let source = workspace.root.join("lib/a.dart");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "old").unwrap();
+        let paths = BTreeSet::from([source.clone(), workspace.root.join("lib/b.dart")]);
+        let mut graph = GraphState::default();
+        graph.assets.insert(
+            "app|lib/a.dart".into(),
+            crate::snapshot::AssetSnapshot {
+                stamp: None,
+                exists: true,
+                digest: crate::digest::digest_bytes(b"old"),
+                size: 3,
+            },
+        );
+        let previous = Some((&workspace, &graph));
+        assert_eq!(quiet_window(None, &paths, previous).as_millis(), 15);
+        assert_eq!(quiet_window(Some(75), &paths, previous).as_millis(), 75);
+        fs::write(&source, "new").unwrap();
+        assert_eq!(quiet_window(None, &paths, previous).as_millis(), 200);
+        fs::remove_file(source).unwrap();
+        assert_eq!(quiet_window(None, &paths, previous).as_millis(), 200);
     }
 
     #[test]
