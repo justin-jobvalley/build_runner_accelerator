@@ -164,8 +164,7 @@ impl Workspace {
         )
     }
 
-    pub fn builder_manifest_fingerprint(&self) -> io::Result<String> {
-        let mut bytes = b"build-runner-accelerator-manifest-v4\0".to_vec();
+    fn append_resolution(&self, bytes: &mut Vec<u8>) -> io::Result<()> {
         bytes.extend_from_slice(self.package_config_identity.as_bytes());
         bytes.push(0);
         match fs::read(self.pub_root.join("pubspec.lock")) {
@@ -176,6 +175,18 @@ impl Workspace {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+        Ok(())
+    }
+
+    pub(crate) fn worker_resolution_fingerprint(&self) -> io::Result<String> {
+        let mut bytes = Vec::new();
+        self.append_resolution(&mut bytes)?;
+        Ok(digest_bytes(&bytes))
+    }
+
+    pub fn builder_manifest_fingerprint(&self) -> io::Result<String> {
+        let mut bytes = b"build-runner-accelerator-manifest-v4\0".to_vec();
+        self.append_resolution(&mut bytes)?;
         // Pub's roots and direct dependency graph can change while the
         // package configuration and lockfile remain byte-identical. Those
         // roots determine the workspace output packages and builder scope.
@@ -213,41 +224,22 @@ impl Workspace {
         &self.package_config_identity
     }
 
-    /// Convert an absolute compiler dependency path into a machine-independent
-    /// identity so AOT metadata can be restored on another CI runner.
-    pub(crate) fn logical_dependency_key(&self, path: &Path) -> Option<String> {
-        let path = canonicalize(path).ok()?;
-        if let Ok(relative) = path.strip_prefix(&self.root) {
-            // Compatibility package roots are workspace-local setup state, but
-            // their compiler identity must survive a workspace relocation.
-            if !relative.starts_with(".dart_tool/build_runner_accelerator/runner-compat")
-                && !relative.starts_with(".dart_tool/build_runner_accelerator/compile-isolation")
-            {
-                return Some(format!("workspace:{}", normalized_relative_path(relative)));
+    /// Snapshot package roots once per depfile, never across compilations.
+    pub(crate) fn compiler_roots(&self) -> CompilerRoots<'_> {
+        let mut packages = HashMap::new();
+        for (package, root) in &self.compiler_packages {
+            if let Ok(root) = canonicalize(root) {
+                // Preserve the first (lexicographically smallest) alias.
+                packages.entry(root).or_insert(package.as_str());
             }
         }
-
-        let mut best = None;
-        for (package, package_root) in &self.compiler_packages {
-            let Ok(package_root) = canonicalize(package_root) else {
-                continue;
-            };
-            let Ok(relative) = path.strip_prefix(&package_root) else {
-                continue;
-            };
-            let depth = package_root.components().count();
-            let key = format!("package:{package}:{}", normalized_relative_path(relative));
-            if best
-                .as_ref()
-                .is_none_or(|(best_depth, _)| depth > *best_depth)
-            {
-                best = Some((depth, key));
-            }
+        CompilerRoots {
+            workspace: &self.root,
+            packages,
         }
-        best.map(|(_, key)| key)
     }
 
-    /// Resolve an identity emitted by [`logical_dependency_key`] against the
+    /// Resolve an identity emitted by [`CompilerRoots::logical_dependency_key`] against the
     /// current workspace and package roots.
     pub(crate) fn resolve_logical_dependency(&self, key: &str) -> Option<PathBuf> {
         if let Some(relative) = key.strip_prefix("workspace:") {
@@ -689,6 +681,37 @@ impl bra_worker::WorkerRuntime for Workspace {
     }
 }
 
+pub(crate) struct CompilerRoots<'a> {
+    workspace: &'a Path,
+    packages: HashMap<PathBuf, &'a str>,
+}
+
+impl CompilerRoots<'_> {
+    /// Convert a compiler input into a relocatable depfile key.
+    pub(crate) fn logical_dependency_key(&self, path: &Path) -> Option<String> {
+        let path = canonicalize(path).ok()?;
+        if let Ok(relative) = path.strip_prefix(self.workspace) {
+            // Compatibility package roots are workspace-local setup state, but
+            // their compiler identity must survive a workspace relocation.
+            if !relative.starts_with(".dart_tool/build_runner_accelerator/runner-compat")
+                && !relative.starts_with(".dart_tool/build_runner_accelerator/compile-isolation")
+            {
+                return Some(format!("workspace:{}", normalized_relative_path(relative)));
+            }
+        }
+
+        // A nested package must win over its enclosing package.
+        path.ancestors().find_map(|root| {
+            let package = self.packages.get(root)?;
+            let relative = path.strip_prefix(root).ok()?;
+            Some(format!(
+                "package:{package}:{}",
+                normalized_relative_path(relative)
+            ))
+        })
+    }
+}
+
 fn stable_package_config_identity(config: &PackageConfigFile) -> String {
     let mut entries = config
         .packages
@@ -1007,6 +1030,42 @@ mod tests {
                 super::stable_package_config_identity(&parsed)
             );
         }
+    }
+
+    #[test]
+    fn compiler_roots_prefer_deepest_package_and_first_alias() {
+        let temp = temp_dir();
+        let root = temp.path().join("app");
+        fs::create_dir_all(root.join(".dart_tool")).unwrap();
+        fs::create_dir_all(temp.path().join("outer/inner/lib")).unwrap();
+        fs::write(root.join("pubspec.yaml"), "name: app\n").unwrap();
+        fs::write(
+            root.join(".dart_tool/package_config.json"),
+            r#"{"configVersion":2,"packages":[
+            {"name":"outer","rootUri":"../../outer/"},
+            {"name":"second","rootUri":"../../outer/inner/"},
+            {"name":"first","rootUri":"../../outer/inner/"},
+            {"name":"absent","rootUri":"../../missing/"}
+        ]}"#,
+        )
+        .unwrap();
+        let workspace = super::Workspace::load(root.clone()).unwrap();
+        let roots = workspace.compiler_roots();
+        let input = temp.path().join("outer/inner/lib/test.dart");
+        fs::write(&input, "").unwrap();
+        let key = roots.logical_dependency_key(&input).unwrap();
+        assert_eq!(key, "package:first:lib/test.dart");
+        assert_eq!(
+            super::canonicalize(workspace.resolve_logical_dependency(&key).unwrap()).unwrap(),
+            super::canonicalize(input).unwrap()
+        );
+        assert_eq!(
+            roots
+                .logical_dependency_key(&root.join("pubspec.yaml"))
+                .unwrap(),
+            "workspace:pubspec.yaml"
+        );
+        assert_eq!(roots.logical_dependency_key(temp.path()), None);
     }
 
     #[test]

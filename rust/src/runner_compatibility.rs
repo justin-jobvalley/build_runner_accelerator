@@ -354,6 +354,7 @@ mod tests {
             root.join("upstream runner")
         );
         let logical = workspace
+            .compiler_roots()
             .logical_dependency_key(&clone.join(RESOLVER))
             .unwrap();
         assert!(logical.starts_with("package:build_runner:"));

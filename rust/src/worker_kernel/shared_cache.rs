@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const AOT_METADATA_VERSION: u32 = 3;
-const AOT_CACHE_KEY_VERSION: &str = "v2";
+const AOT_CACHE_KEY_VERSION: &str = "v3";
 pub(super) const KERNEL_STAMP_VERSION: u32 = 1;
 
 /// Require non-snapshot dependencies to predate compilation by more than the
@@ -317,17 +317,17 @@ pub(super) fn aot_cache_key_with_worker_digest(
     sdk_root: &Path,
 ) -> io::Result<String> {
     let (sdk_version, allowed_experiments) = aot_sdk_identity(sdk_root)?;
-    // The manifest fingerprint includes the package-config identity and
-    // normalized lockfile contents, propagating read errors. Do not append
-    // those identities again. The changed key shape invalidates old AOT slots.
-    let manifest = workspace.builder_manifest_fingerprint()?;
+    // Manifest discovery still tracks all pubspecs and builder settings.
+    // The compiler sees their result in the generated worker source. Every
+    // hit must also validate the executable and all depfile inputs below.
+    let resolution = workspace.worker_resolution_fingerprint()?;
     Ok(format!(
-        "build-runner-accelerator-aot-{AOT_CACHE_KEY_VERSION}-{}-{}-sdk{}-allowed{}-manifest{}-worker{}",
+        "build-runner-accelerator-aot-{AOT_CACHE_KEY_VERSION}-{}-{}-sdk{}-allowed{}-resolution{}-worker{}",
         std::env::consts::OS,
         std::env::consts::ARCH,
         sdk_version,
         allowed_experiments,
-        manifest,
+        resolution,
         worker_digest,
     ))
 }
@@ -402,6 +402,7 @@ pub(super) fn build_aot_metadata_checked(
         Some(path) => Some(canonicalize(path)?),
         None => None,
     };
+    let roots = workspace.compiler_roots();
     let mut dependency_digests = BTreeMap::new();
     for dependency in dependencies {
         let dependency = match canonicalize(&dependency) {
@@ -426,7 +427,7 @@ pub(super) fn build_aot_metadata_checked(
         } else {
             (dependency.as_path(), dependency.as_path())
         };
-        let key = workspace.logical_dependency_key(key_path).ok_or_else(|| {
+        let key = roots.logical_dependency_key(key_path).ok_or_else(|| {
             io::Error::other(format!(
                 "AOT dependency is outside the workspace/package graph: {}",
                 dependency.display()

@@ -595,7 +595,7 @@ mod tests {
             let selected = crate::runner_compatibility::package_config(&root).unwrap();
             let config: Value = serde_json::from_slice(&fs::read(&selected).unwrap()).unwrap();
             let copy = copied_root(&config, "analyzer").join("lib/dart/analysis/utilities.dart");
-            let key = on.logical_dependency_key(&copy).unwrap();
+            let key = on.compiler_roots().logical_dependency_key(&copy).unwrap();
             assert_eq!(key, "package:analyzer:lib/dart/analysis/utilities.dart");
             assert_eq!(on.resolve_logical_dependency(&key).unwrap(), copy);
             let warm = Workspace::load(root.clone()).unwrap();

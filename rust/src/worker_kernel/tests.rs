@@ -160,7 +160,7 @@ fn compiler_snapshot_keeps_prepared_roots_and_is_not_a_persistent_dependency() {
 }
 
 #[test]
-fn aot_key_tracks_lock_contents_through_manifest_and_rejects_read_errors() {
+fn aot_key_tracks_compiler_inputs_but_ignores_manifest_only_changes() {
     let root = std::env::temp_dir().join(format!("aot-lock-key-{}", std::process::id()));
     fs::create_dir_all(root.join(".dart_tool")).unwrap();
     fs::create_dir_all(root.join("sdk/lib/_internal")).unwrap();
@@ -191,6 +191,14 @@ fn aot_key_tracks_lock_contents_through_manifest_and_rejects_read_errors() {
     fs::write(&lock, "packages:\n  second: 2\n").unwrap();
     let second = key().unwrap();
     assert_ne!(first, second);
+    let manifest = workspace.builder_manifest_fingerprint().unwrap();
+    fs::write(root.join("pubspec.yaml"), "name: app\nversion: 1.0.1\n").unwrap();
+    fs::write(root.join("build.yaml"), "targets: {}\n").unwrap();
+    assert_ne!(manifest, workspace.builder_manifest_fingerprint().unwrap());
+    assert_eq!(second, key().unwrap());
+    fs::write(&worker, "different catalog").unwrap();
+    assert_ne!(second, key().unwrap());
+    fs::write(&worker, "worker").unwrap();
     let config_path = root.join(".dart_tool/package_config.json");
     let original_config = fs::read(&config_path).unwrap();
     fs::write(
@@ -208,18 +216,7 @@ fn aot_key_tracks_lock_contents_through_manifest_and_rejects_read_errors() {
         super::aot_cache_key(&changed, &worker, &root.join("sdk")).unwrap()
     );
     fs::write(&config_path, original_config).unwrap();
-    let old_key = format!(
-        "{}-packages{}",
-        second.replacen(
-            "-worker",
-            &format!(
-                "-lock{}-worker",
-                crate::digest::digest_bytes(b"packages:\n  second: 2\n")
-            ),
-            1,
-        ),
-        workspace.package_config_identity(),
-    );
+    let old_key = "different-resolution".to_owned();
     let artifact = root.join("worker");
     fs::write(&artifact, "artifact").unwrap();
     let (sdk_version, allowed_experiments) = super::aot_sdk_identity(&root.join("sdk")).unwrap();
