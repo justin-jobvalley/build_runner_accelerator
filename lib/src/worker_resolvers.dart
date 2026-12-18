@@ -80,6 +80,7 @@ class WorkerResolversImpl implements Resolvers {
 
   /// The main build resolver backed by an analysis driver.
   BuildResolver? _buildResolver;
+  AnalysisDriverForPackageBuild? _driver;
   AnalysisStartupGate? _startupGate;
 
   /// Step resolvers vended by [get], keyed by their build step, so a
@@ -187,6 +188,7 @@ class WorkerResolversImpl implements Resolvers {
       final buildResolverTimer = _profile?.enabled == true
           ? (Stopwatch()..start())
           : null;
+      _driver = driver;
       _buildResolver = BuildResolver(driver, _driverPool, _analysisDriverModel);
       if (_profile?.enabled == true) _profile!.driverCreations++;
       if (buildResolverTimer != null) {
@@ -216,6 +218,11 @@ class WorkerResolversImpl implements Resolvers {
       // this same pool.
       closureOf: (entrypoint) => model.resolverClosureOf(buildStep, entrypoint),
       isDriverPoisoned: () => model.isPoisoned,
+      beforeSessionRead: model.hasWatchRemovals
+          ? () => _driverPool.withResource(
+              () => model.flushWatchRemovals(_driver!),
+            )
+          : null,
       timingEnabled: _profile?.enabled == true,
       primaryInput: buildStep.inputId,
       readerWriter: stepFilesystem is RemoteBuilderFilesystem
@@ -253,6 +260,15 @@ class WorkerResolversImpl implements Resolvers {
   );
 
   PhasedAssetDeps phasedAssetDeps() => _analysisDriverModel.phasedAssetDeps();
+
+  /// Retain the driver, but discard the previous BuildResolver's cached SDK
+  /// elements and sessions. The new filesystem starts empty.
+  void resumeWatchDriver() {
+    final driver = _driver;
+    if (driver == null) return;
+    _buildResolver = BuildResolver(driver, _driverPool, _analysisDriverModel);
+    _analysisDriverModel.deferWatchRemovals();
+  }
 
   /// Frees the lock taken by [takeLockAndStartBuild].
   ///

@@ -299,6 +299,18 @@ class RemoteAssetReaderWriter extends ReaderWriter {
 
   void endAction() => _state.endAction();
 
+  bool _prefetchedPrevious = false;
+  Future<void> prefetchPreviousSources(bool Function(AssetId) isSource) async {
+    if (_prefetchedPrevious || !_depPrefetchEnabled) return;
+    _prefetchedPrevious = true;
+    final candidates = _state.readCache.previousAssets.where(isSource).toList();
+    for (var i = 0; i < candidates.length; i += 512) {
+      await prefetchAssets(
+        candidates.getRange(i, (i + 512).clamp(0, candidates.length)),
+      );
+    }
+  }
+
   /// Batch-resolves [ids] through the `resolve_assets` RPC and warms the
   /// shared read/readable caches with the results, so the dep-walk's
   /// subsequent [canRead]/[readAsBytes] calls hit cache instead of paying a
@@ -460,7 +472,10 @@ class RemoteAssetReaderWriter extends ReaderWriter {
 
   /// Internal immutable snapshot for collectors, decoding and hashing. Uses
   /// the same visibility and read tracking path as public builder reads.
-  Future<AssetReadContent> readContent(AssetId id) async {
+  Future<AssetReadContent> readContent(
+    AssetId id, {
+    String? snapshotDigest,
+  }) async {
     _state.recordRead(id);
     final primaryInput = _state.primaryInput;
     if (primaryInput != null && id != primaryInput) {
@@ -479,6 +494,13 @@ class RemoteAssetReaderWriter extends ReaderWriter {
     if (cachedPath != null) {
       if (primaryInput == null) _state.shadow?.record('cached_read');
       try {
+        if (snapshotDigest != null) {
+          final prior = _state.readCache.reuse(id, snapshotDigest);
+          if (prior != null) {
+            _state.pathCache.remove(id);
+            return prior;
+          }
+        }
         final bytes = File(cachedPath).readAsBytesSync();
         _state.pathCache.remove(id);
         resolverActionMetrics.add(ActionMetric.ipcReadCacheHits);

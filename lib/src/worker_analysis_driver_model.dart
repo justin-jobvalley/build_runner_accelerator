@@ -272,6 +272,48 @@ class WorkerAnalysisDriverModel extends AnalysisDriverModel {
   final LibraryCycleGraphLoader _workerGraphLoader = LibraryCycleGraphLoader();
   final ApiFingerprintLedger _fingerprintLedger = ApiFingerprintLedger();
 
+  // Clean watch restarts temporarily remove every loaded file. A syntax-only
+  // probe (isLibrary / compilationUnitFor) needs its current file, not a
+  // teardown of every linked library before the dependency walk repopulates
+  // the filesystem. Preserve these notifications until the first element read.
+  final _watchRemovals = <String>{};
+
+  void deferWatchRemovals() {
+    // A clean restart with seeded outputs must publish those changes normally.
+    if (filesystem.changedPaths.any(filesystem.exists)) return;
+    _watchRemovals.addAll(filesystem.changedPaths);
+    filesystem.clearChangedPaths();
+  }
+
+  bool get hasWatchRemovals => _watchRemovals.isNotEmpty;
+
+  List<String> _takeChanges({required bool includeRemovals}) {
+    if (!includeRemovals || !hasWatchRemovals)
+      return filesystem.changedPaths.toList();
+    _watchRemovals.addAll(filesystem.changedPaths);
+    final paths = _watchRemovals.toList();
+    _watchRemovals.clear();
+    return paths;
+  }
+
+  // SDK enumeration and fragment lookups can expose an AnalysisSession
+  // without going through a transitive updateDriver call.
+  Future<void> flushWatchRemovals(AnalysisDriverForPackageBuild driver) async {
+    if (!hasWatchRemovals) return;
+    final paths = _takeChanges(includeRemovals: true);
+    filesystem.clearChangedPaths();
+    try {
+      await _applyDriverFileChanges(
+        driver,
+        paths,
+        metricsEnabled: resolverActionMetrics.enabled,
+      );
+    } catch (_) {
+      _poisonDriver();
+      rethrow;
+    }
+  }
+
   bool _driverPoisoned = false;
 
   /// Whether a previous driver-update failure left the underlying analysis
@@ -523,12 +565,14 @@ class WorkerAnalysisDriverModel extends AnalysisDriverModel {
         );
       });
 
-      if (filesystem.changedPaths.isNotEmpty) {
-        final changedPaths = filesystem.changedPaths.toList();
+      if (filesystem.changedPaths.isNotEmpty ||
+          (transitive && hasWatchRemovals)) {
+        final changedPaths = _takeChanges(includeRemovals: transitive);
         if (metricsEnabled) {
           final total = changedPaths.length;
           resolverActionMetrics.add(ActionMetric.changedPathsTotal, total);
-          final fromPhase = total - prePhaseChangedCount;
+          final fromPhase =
+              filesystem.changedPaths.length - prePhaseChangedCount;
           if (fromPhase > 0) {
             resolverActionMetrics.add(
               ActionMetric.changedPathsFromPhaseSync,

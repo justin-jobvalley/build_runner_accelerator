@@ -2,6 +2,8 @@ import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:build/build.dart';
+// ignore: implementation_imports
+import 'package:build_runner/src/build/asset_content.dart' show AssetContent;
 import 'package:crypto/crypto.dart';
 
 import 'blake3.dart';
@@ -20,6 +22,10 @@ final class AssetReadContent {
   AssetReadContent.owned(Uint8List bytes) : bytes = bytes.asUnmodifiableView();
 
   final Uint8List bytes;
+  // Private to resolver loads. Builder-facing byte reads still receive copies.
+  AssetContent? _analyzerContent;
+  AssetContent get analyzerContent =>
+      _analyzerContent ??= AssetContent.bytes(bytes);
   String? _digest;
 
   String? get cachedContentDigest => _digest;
@@ -57,11 +63,46 @@ final class AssetReadCache extends MapBase<AssetId, List<int>> {
 
   final _contents = <AssetId, AssetReadContent>{};
 
+  // Candidates are invisible to Map lookups. Keep at most one generation
+  // of resolver inputs, bounded by raw bytes and count per resident worker.
+  final _previous = <AssetId, AssetReadContent>{};
+  bool _snapshotReady = false;
+
+  Iterable<AssetId> get previousAssets =>
+      _snapshotReady ? _previous.keys : const <AssetId>[];
+
+  void beginWatchBuild() {
+    _snapshotReady = false;
+    _previous.clear();
+    var bytes = 0;
+    for (final entry in _contents.entries) {
+      if (entry.value._analyzerContent == null) continue;
+      bytes += entry.value.bytes.length;
+      if (bytes > 80 * 1024 * 1024 || _previous.length >= 8192) break;
+      _previous[entry.key] = entry.value;
+    }
+    _contents.clear();
+  }
+
+  // Single builds and batches without an explicit delta cannot establish
+  // freshness of the connection's asset-digest map after reset.
+  void markSnapshotReady() => _snapshotReady = true;
+
+  AssetReadContent? reuse(AssetId id, String expected) {
+    if (!_snapshotReady) return null;
+    final prior = _previous.remove(id);
+    // Compute BLAKE3 from the owned bytes themselves, never from an old
+    // frontend hint. A concurrently edited file can differ from its hint.
+    if (prior == null || prior.contentDigest != expected) return null;
+    return _contents[id] = prior;
+  }
+
   AssetReadContent? contentFor(AssetId id) => _contents[id];
 
   /// Stores an exclusively owned [Uint8List] without an extra defensive copy.
   AssetReadContent putOwned(AssetId key, Uint8List value) {
     final content = AssetReadContent.owned(value);
+    _previous.remove(key);
     _contents[key] = content;
     return content;
   }
@@ -71,6 +112,7 @@ final class AssetReadCache extends MapBase<AssetId, List<int>> {
 
   @override
   void operator []=(AssetId key, List<int> value) {
+    _previous.remove(key);
     _contents[key] = AssetReadContent(value);
   }
 
@@ -81,8 +123,15 @@ final class AssetReadCache extends MapBase<AssetId, List<int>> {
   bool containsKey(Object? key) => _contents.containsKey(key);
 
   @override
-  List<int>? remove(Object? key) => _contents.remove(key)?.bytes;
+  List<int>? remove(Object? key) {
+    _previous.remove(key);
+    return _contents.remove(key)?.bytes;
+  }
 
   @override
-  void clear() => _contents.clear();
+  void clear() {
+    _snapshotReady = false;
+    _contents.clear();
+    _previous.clear();
+  }
 }

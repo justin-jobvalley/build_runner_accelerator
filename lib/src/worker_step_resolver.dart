@@ -20,6 +20,7 @@ class WorkerStepResolver implements ReleasableResolver {
     this.startupGate,
     this.closureOf,
     this.isDriverPoisoned,
+    this.beforeSessionRead,
     required this.timingEnabled,
     required this.primaryInput,
     this.readerWriter,
@@ -36,6 +37,7 @@ class WorkerStepResolver implements ReleasableResolver {
   /// failed update, blocking any further resolution on this step resolver
   /// (including after a builder catches an earlier exception).
   final bool Function()? isDriverPoisoned;
+  final Future<void> Function()? beforeSessionRead;
   final bool timingEnabled;
 
   void _checkNotPoisoned() {
@@ -178,6 +180,7 @@ class WorkerStepResolver implements ReleasableResolver {
   @override
   Stream<LibraryElement> get libraries async* {
     _checkNotPoisoned();
+    await beforeSessionRead?.call();
     final timer = timingEnabled ? (Stopwatch()..start()) : null;
     StreamIterator<LibraryElement>? iterator;
     try {
@@ -212,11 +215,11 @@ class WorkerStepResolver implements ReleasableResolver {
   }
 
   @override
-  Future<LibraryElement?> findLibraryByName(String libraryName) => _time(
-    'findLibraryByName',
-    () => _delegate.findLibraryByName(libraryName),
-    links: true,
-  );
+  Future<LibraryElement?> findLibraryByName(String libraryName) =>
+      _time('findLibraryByName', () async {
+        await beforeSessionRead?.call();
+        return _delegate.findLibraryByName(libraryName);
+      }, links: true);
 
   @override
   Future<bool> isLibrary(AssetId assetId) =>
@@ -225,6 +228,7 @@ class WorkerStepResolver implements ReleasableResolver {
   @override
   Future<AstNode?> astNodeFor(Fragment fragment, {bool resolve = false}) async {
     _checkNotPoisoned();
+    await beforeSessionRead?.call();
     await _recordFragmentLibrary(fragment);
     return _time(
       'astNodeFor',

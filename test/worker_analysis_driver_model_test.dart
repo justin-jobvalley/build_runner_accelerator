@@ -710,6 +710,100 @@ void main() {
     );
 
     test(
+      'watch refreshes parts and imports after syntax probes, deletion and SDK enumeration',
+      () async {
+        const pkg = 'build_runner_accelerator';
+        final config = await loadPackageConfig(
+          File('.dart_tool/package_config.json').absolute,
+        );
+        final profile = ResolverInitializationProfile(enabled: true);
+        final runtime = WorkerRuntime(config, profile);
+        addTearDown(runtime.close);
+        await runtime.startBuild(
+          pkg,
+          phaseCount: 2,
+          inputRestrictions: const {},
+        );
+        final input = AssetId(pkg, 'lib/watch.dart');
+        final dep = AssetId(pkg, 'lib/dep.dart');
+        final part = AssetId(pkg, 'lib/watch.g.dart');
+        Future<Set<String>> resolve(
+          String base, {
+          String? partName,
+          bool sdkFirst = false,
+        }) async {
+          runtime.readCache[input] = utf8.encode(
+            "import 'dep.dart'; part 'watch.g.dart'; class Model extends $base {}",
+          );
+          runtime.readCache[dep] = utf8.encode('class $base {}');
+          if (partName != null)
+            runtime.readCache[part] = utf8.encode(
+              "part of 'watch.dart'; class $partName {}",
+            );
+          runtime.io.beginAction(
+            rpc: _missingRpc(),
+            package: pkg,
+            primaryInput: null,
+            blockedAssets: partName == null ? {part} : {},
+          );
+          try {
+            final step = BuildStepImpl(
+              inputId: input,
+              expectedOutputs: const [],
+              inputTracker: InputTracker(
+                runtime.io.filesystem,
+                primaryInput: input,
+                builderLabel: 'test:watch',
+              ),
+              buildFilesystem: runtime.buildFilesystem,
+              phase: 0,
+              resolvers: runtime.resolver,
+              resourceManager: runtime.resourceManager,
+            );
+            final r = await runtime.resolver.get(step);
+            try {
+              expect(await r.isLibrary(input), isTrue);
+              if (sdkFirst) {
+                expect((await r.libraries.first).isInSdk, isTrue);
+                expect(runtime.resolver.model.hasWatchRemovals, isFalse);
+              }
+              final library = await r.libraryFor(input);
+              expect(
+                library.classes
+                    .firstWhere((c) => c.name == 'Model')
+                    .supertype
+                    ?.element
+                    .name,
+                base,
+              );
+              expect(runtime.resolver.model.hasWatchRemovals, isFalse);
+              return {for (final c in library.classes) c.name ?? ''};
+            } finally {
+              r.release();
+            }
+          } finally {
+            runtime.io.endAction();
+          }
+        }
+
+        expect(await resolve('Original', partName: 'Generated'), {
+          'Model',
+          'Generated',
+        });
+        await runtime.reset();
+        expect(runtime.resolver.model.hasWatchRemovals, isTrue);
+        expect(await resolve('Updated'), {'Model'});
+        await runtime.reset();
+        expect(await resolve('Recreated', partName: 'Next', sdkFirst: true), {
+          'Model',
+          'Next',
+        });
+        expect(profile.driverCreations, 1);
+        expect(profile.resolverReplacements, 0);
+      },
+    );
+
+    test(
       'real driver skips unseen and unchanged paths across clean restarts, delete/recreate, edit/restore, and package switches',
       () async {
         final packageConfig = await loadPackageConfig(

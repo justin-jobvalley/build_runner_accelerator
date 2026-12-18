@@ -12,6 +12,54 @@ import 'package:crypto/crypto.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+    'watch only serves verified snapshots after current path and visibility checks',
+    () async {
+      final id = AssetId('app', 'lib/model.dart');
+      final cache = AssetReadCache({id: utf8.encode('class A {}')});
+      final prior = cache.contentFor(id)!;
+      final content = prior.analyzerContent;
+      final digest = prior.contentDigest;
+      cache.beginWatchBuild();
+      expect(cache, isEmpty);
+      expect(cache.reuse(id, digest), isNull);
+      cache.markSnapshotReady();
+      final paths = {id: 'not-a-real-file'};
+      final io = RemoteAssetReaderWriter(
+        readCache: cache,
+        readableCache: {},
+        pathCache: paths,
+      );
+      for (final blocked in [true, false]) {
+        io.beginAction(
+          rpc: _rpc(),
+          package: 'app',
+          primaryInput: null,
+          blockedAssets: blocked ? {id} : {},
+        );
+        try {
+          final read = io.readAsResolver(
+            () => io.readContent(id, snapshotDigest: digest),
+          );
+          if (blocked) {
+            await expectLater(read, throwsA(isA<AssetNotFoundException>()));
+            expect(cache, isEmpty);
+          } else {
+            expect((await read).analyzerContent, same(content));
+            expect(paths, isEmpty);
+          }
+          expect(io.resolverObservedReads, contains(id));
+        } finally {
+          io.endAction();
+        }
+      }
+      cache.beginWatchBuild();
+      cache.markSnapshotReady();
+      expect(cache.reuse(id, 'not the digest of A'), isNull);
+      expect(cache.reuse(id, digest), isNull);
+    },
+  );
+
   test('string reads preserve encoding, errors and read tracking', () async {
     final id = AssetId('app', 'lib/text.txt');
     final cache = AssetReadCache({id: utf8.encode('日本😀')});

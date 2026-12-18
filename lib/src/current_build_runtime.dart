@@ -487,7 +487,10 @@ class RemoteBuilderFilesystem implements BuilderFilesystem {
       // run before using even an already-cached byte snapshot. Dep loads
       // are resolver loads, not direct reads (ADR 0056).
       final snapshot = await _remoteReaderWriter.readAsResolver(
-        () => _remoteReaderWriter.readContent(id),
+        () => _remoteReaderWriter.readContent(
+          id,
+          snapshotDigest: frontendDigestFor(id),
+        ),
       );
       if (resolverActionMetrics.enabled) {
         resolverActionMetrics.add(
@@ -495,7 +498,7 @@ class RemoteBuilderFilesystem implements BuilderFilesystem {
           snapshot.bytes.length,
         );
       }
-      content = AssetContent.bytes(snapshot.bytes);
+      content = snapshot.analyzerContent;
     } on AssetNotFoundException {
       await ChildProcess.exitDueToAssetDeleted(id);
     }
@@ -534,10 +537,14 @@ class RemoteBuilderFilesystem implements BuilderFilesystem {
   /// Committed contents are served from `buildState.contentOf` ahead of the
   /// reader's caches, so they are excluded here to keep the caches identical
   /// to the sequential path.
-  Future<void> prefetchDepReads(Iterable<AssetId> ids) =>
-      _remoteReaderWriter.prefetchAssets(
-        ids.where((id) => _remoteState.committedContentOf(id) == null),
-      );
+  Future<void> prefetchDepReads(Iterable<AssetId> ids) async {
+    await _remoteReaderWriter.prefetchPreviousSources(
+      (id) => frontendDigestFor(id) != null,
+    );
+    await _remoteReaderWriter.prefetchAssets(
+      ids.where((id) => _remoteState.committedContentOf(id) == null),
+    );
+  }
 
   @override
   void checkInvalidInput(AssetId id) {

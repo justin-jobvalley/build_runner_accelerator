@@ -220,16 +220,25 @@ void main() {
     },
   );
 
-  test('reset continues to replace the resolver', () async {
-    final (:runtime, :profile) = await createStartedRuntime();
-    final initialResolver = runtime.resolver;
+  test(
+    'watch reset keeps a healthy resolver and replaces a poisoned one',
+    () async {
+      final (:runtime, :profile) = await createStartedRuntime();
+      final initialResolver = runtime.resolver;
 
-    await runtime.reset();
-
-    expect(identical(runtime.resolver, initialResolver), isFalse);
-    expect(profile.resolverReplacements, 1);
-    expect(runtime.buildStarted, isTrue);
-  });
+      final previousFilesystem = runtime.buildFilesystem;
+      await runtime.reset();
+      expect(runtime.resolver, same(initialResolver));
+      expect(runtime.buildFilesystem, isNot(same(previousFilesystem)));
+      expect(profile.resolverReplacements, 0);
+      runtime.resetState.resolverPoisoned = true;
+      await runtime.reset();
+      expect(runtime.resetState.resolverPoisoned, isFalse);
+      expect(identical(runtime.resolver, initialResolver), isFalse);
+      expect(profile.resolverReplacements, 1);
+      expect(runtime.buildStarted, isTrue);
+    },
+  );
 
   AssetId pkgAsset(String name) =>
       AssetId('build_runner_accelerator', 'lib/$name');

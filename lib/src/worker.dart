@@ -251,6 +251,9 @@ Future<void> runWorker({
             runtime.transport.applyAssetDigestUpdates(
               buildBatch.assetDigestUpdates,
             );
+            if (buildBatch.assetDigestUpdates.isNotEmpty) {
+              runtime.readCache.markSnapshotReady();
+            }
             await actionRunner.handleBuildBatch(buildBatch);
           case UnsupportedWorkerMessage unsupported:
             await writer.send(<String, dynamic>{

@@ -399,11 +399,18 @@ class WorkerRuntime {
       return;
     }
     await resourceManager.disposeAll();
-    _replaceResolver();
+    final reuse =
+        _buildStarted && !resetState.resolverPoisoned && !resolver.isPoisoned;
+    if (reuse) {
+      resolver.reset(clearGraph: true);
+    } else {
+      _replaceResolver();
+    }
     _buildStarted = false;
     resetState.clearOverlayExtractions();
-    _clearPerBuildState();
+    _clearPerBuildState(retainSources: reuse);
     await _startBuild();
+    if (reuse) resolver.resumeWatchDriver();
   }
 
   /// Reopens the current resolver's analysis model after Rust commits a
@@ -630,8 +637,12 @@ class WorkerRuntime {
     };
   }
 
-  void _clearPerBuildState() {
-    readCache.clear();
+  void _clearPerBuildState({bool retainSources = false}) {
+    if (retainSources) {
+      readCache.beginWatchBuild();
+    } else {
+      readCache.clear();
+    }
     pathCache.clear();
     readableCache.clear();
     visibleAssetsCache.clear();
