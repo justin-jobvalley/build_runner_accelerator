@@ -125,9 +125,12 @@ Future<void> runWorker({
               'id': initialize.id,
               'capabilities': <String>[
                 ...catalog.keys,
+                'watch-warmup-v1',
                 if (runtime.supportsSharedParts) 'shared-library-parts-v1',
               ],
             });
+          case WorkerWarmWatchMessage warm:
+            await runtime.warmWatch(warm.entry, warm.sources);
           case WorkerSetPackageMessage setPackage:
             // Preserve connection-scoped transport state (dictionary, digests,
             // cached blocked_assets) and retainedOutputGuard across switches.

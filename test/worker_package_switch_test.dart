@@ -61,6 +61,65 @@ void main() {
     expect(runtime.buildStarted, isTrue);
   });
 
+  test(
+    'resolver inputs survive idle package switches only as candidates',
+    () async {
+      final (:runtime, profile: _) = await createStartedRuntime();
+      final id = AssetId('build', 'lib/build.dart');
+      runtime.readCache[id] = utf8.encode('class A {}');
+      final original = runtime.readCache.contentFor(id)!;
+      original.analyzerContent;
+      await runtime.setPackage('build');
+      runtime.readCache[AssetId('build', 'pubspec.yaml')] = utf8.encode(
+        'name: build',
+      );
+      await runtime.setPackage('build_runner_accelerator');
+      await runtime.reset();
+      expect(runtime.readCache, isEmpty);
+      expect(runtime.readCache.reuse(id, original.contentDigest), isNull);
+      runtime.readCache.markSnapshotReady();
+      expect(runtime.readCache.previousAssets, [id]);
+      expect(
+        runtime.readCache.reuse(id, original.contentDigest),
+        same(original),
+      );
+      runtime.resetState.resolverPoisoned = true;
+      await runtime.setPackage('build');
+      runtime.readCache.markSnapshotReady();
+      expect(runtime.readCache.previousAssets, isEmpty);
+    },
+  );
+
+  test(
+    'warmup discards speculative visibility and rejects changed bytes',
+    () async {
+      final (:runtime, profile: _) = await createStartedRuntime();
+      final id = AssetId('build_runner_accelerator', 'lib/src/blake3.dart');
+      await runtime.warmWatch(id.toString(), [id.toString()]);
+      expect(runtime.resolver.hasDriver, isTrue);
+      expect(runtime.readCache, isEmpty);
+      expect(runtime.buildState.contentOfSource(id), isNull);
+      expect(runtime.resolver.model.hasWatchRemovals, isTrue);
+      expect(runtime.readCache.previousAssets, isEmpty);
+      await runtime.reset();
+      runtime.readCache.markSnapshotReady();
+      expect(runtime.readCache.previousAssets, [id]);
+      expect(runtime.readCache.reuse(id, 'changed'), isNull);
+      expect(runtime.readCache, isEmpty);
+    },
+  );
+
+  test('missing warmup source leaves a usable empty context', () async {
+    final (:runtime, profile: _) = await createStartedRuntime();
+    const id = 'build_runner_accelerator|lib/not_present_in_warmup.dart';
+    await runtime.warmWatch(id, [id]);
+    expect(runtime.buildStarted, isTrue);
+    expect(runtime.resolver.isPoisoned, isFalse);
+    expect(runtime.resolver.hasDriver, isFalse);
+    runtime.readCache.markSnapshotReady();
+    expect(runtime.readCache.previousAssets, isEmpty);
+  });
+
   test('setPackage reuses the cached BuildPackages view on return', () async {
     final (:runtime, profile: _) = await createStartedRuntime();
     final initial = runtime.buildPackages;

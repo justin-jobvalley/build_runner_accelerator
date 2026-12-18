@@ -474,6 +474,10 @@ class RemoteBuilderFilesystem implements BuilderFilesystem {
     'Unsupported build_runner filesystem API: ${invocation.memberName}',
   );
 
+  void seedWatchSource(AssetId id, AssetContent content) {
+    _contentListener!(id, content);
+  }
+
   /// Dep loads avoid the builder-facing byte copy. Public contentOf/readAsBytes
   /// keep the mutable-copy behavior of stock reads.
   Future<AssetContent> _contentOfForDeps(AssetId id) async {

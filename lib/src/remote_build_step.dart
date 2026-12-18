@@ -299,6 +299,9 @@ class RemoteAssetReaderWriter extends ReaderWriter {
 
   void endAction() => _state.endAction();
 
+  String? digestOfAnalyzerText(AssetId id, String text) =>
+      _state.readCache.contentFor(id)?.digestOfAnalyzerText(text);
+
   bool _prefetchedPrevious = false;
   Future<void> prefetchPreviousSources(bool Function(AssetId) isSource) async {
     if (_prefetchedPrevious || !_depPrefetchEnabled) return;

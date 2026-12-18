@@ -22,6 +22,13 @@ sealed class WorkerMessage {
     switch (message['type']) {
       case 'initialize':
         return WorkerInitializeMessage.fromJson(message);
+      case 'warm_watch':
+        final sources = _stringList(message['sources'], 'warm_watch sources');
+        final entry = _req<String>(message, 'entry', 'warm_watch');
+        if (sources.length > 8192 || !sources.contains(entry)) {
+          throw const FormatException('invalid watch warmup sources');
+        }
+        return WorkerWarmWatchMessage(entry, sources);
       case 'set_package':
         return WorkerSetPackageMessage.fromJson(message);
       case 'reset':
@@ -102,6 +109,12 @@ class WorkerInitializeMessage extends WorkerMessage {
   final int phaseCount;
   final Map<String, List<String>> inputRestrictions;
   final bool retainedOutputGuard;
+}
+
+class WorkerWarmWatchMessage extends WorkerMessage {
+  const WorkerWarmWatchMessage(this.entry, this.sources) : super(id: null);
+  final String entry;
+  final List<String> sources;
 }
 
 class WorkerSetPackageMessage extends WorkerMessage {

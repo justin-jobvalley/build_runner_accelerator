@@ -133,14 +133,14 @@ class WorkerResolversImpl implements Resolvers {
     if (packageConfig != null) _recordFingerprintContext(packageConfig);
   }
 
-  @override
-  Future<ReleasableResolver> get(BuildStep buildStep) async {
-    // Apply any deferred resolver reset immediately before the resolver is
-    // actually used.
-    await onBeforeUse?.call();
-    if (_analysisDriverModel.isPoisoned) {
-      throw StateError('Analysis driver is poisoned by a failed update');
-    }
+  bool get hasDriver => _driver != null;
+
+  Future<void> warmLibrary(Uri uri) async {
+    await _ensureDriver();
+    await _driver!.currentSession.getLibraryByUri(uri.toString());
+  }
+
+  Future<void> _ensureDriver() async {
     await _initializationPool.withResource(() async {
       if (_buildResolver != null) return;
       _warnOnLanguageVersionMismatch();
@@ -198,6 +198,17 @@ class WorkerResolversImpl implements Resolvers {
     if (_analysisDriverModel.isPoisoned) {
       throw StateError('Analysis driver is poisoned by a failed update');
     }
+  }
+
+  @override
+  Future<ReleasableResolver> get(BuildStep buildStep) async {
+    // Apply any deferred resolver reset immediately before the resolver is
+    // actually used.
+    await onBeforeUse?.call();
+    if (_analysisDriverModel.isPoisoned) {
+      throw StateError('Analysis driver is poisoned by a failed update');
+    }
+    await _ensureDriver();
 
     final stepResolver = BuildStepResolver(
       _buildResolver!,

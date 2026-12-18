@@ -45,7 +45,12 @@ void main(List<String> args) {
   }
   cache.store(key, AssetDeps([dep]));
   final reopened = AssetDepsCache.shared()!;
-  if (reopened.lookup(key)?.deps.single != dep) {
+  reopened.prime(key);
+  if (reopened.lookup(reopened.keyForDigest(id, 'changed')) != null) {
+    throw StateError('Primed dependencies crossed a digest boundary');
+  }
+  if (reopened.lookup(key)?.deps.single != dep ||
+      reopened.lookup(key)?.deps.single != dep) {
     throw StateError('Digest-keyed dependency cache did not persist');
   }
   if (oldFiles.any((file) => file.readAsStringSync() != oldPayload)) {

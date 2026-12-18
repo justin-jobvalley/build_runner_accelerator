@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:build/build.dart';
 import 'package:build_runner/src/build/asset_content.dart' show AssetContent;
@@ -274,7 +275,7 @@ class WorkerRuntime {
       _buildStarted = false;
     }
     currentPackage = package;
-    _clearPerBuildState();
+    _clearPerBuildState(retainSources: reuseResolverIfHealthy && !poisoned);
     resetState.receivedBaseline.advanceEpoch();
     await _startBuild(nextBuildPackages: resolvedBuildPackages);
   }
@@ -387,6 +388,46 @@ class WorkerRuntime {
       };
     }
     return results;
+  }
+
+  /// Queued after watch startup on an idle AOT worker. Never expose the
+  /// speculative filesystem to a builder, even if linking fails.
+  Future<void> warmWatch(String entry, List<String> sources) async {
+    if (!_buildStarted || resolver.hasDriver || resolver.isPoisoned) return;
+    final timer = Stopwatch()..start();
+    try {
+      var remaining = 80 * 1024 * 1024;
+      for (final source in sources) {
+        final id = AssetId.parse(source);
+        if (!id.path.startsWith('lib/') || !id.path.endsWith('.dart')) return;
+        final uri = packageConfig.resolve(id.uri);
+        if (uri == null || uri.scheme != 'file') return;
+        final file = File.fromUri(uri);
+        final stat = file.statSync();
+        if (stat.type != FileSystemEntityType.file || stat.size > remaining) {
+          return;
+        }
+        final bytes = file.readAsBytesSync();
+        remaining -= bytes.length;
+        if (remaining < 0) return;
+        final snapshot = readCache.putOwned(id, bytes);
+        resolver.model.primeWatchDependencies(id, snapshot.contentDigest);
+        buildFilesystem.seedWatchSource(id, snapshot.analyzerContent);
+      }
+      await resolver.warmLibrary(AssetId.parse(entry).uri);
+      if (resolverProfile.enabled) {
+        stderr.writeln(
+          'Watch warmup: ${sources.length} sources, $entry, ${timer.elapsedMilliseconds} ms',
+        );
+      }
+    } catch (error) {
+      resetState.resolverPoisoned = true;
+      if (resolverProfile.enabled) {
+        stderr.writeln('Watch warmup skipped: $error');
+      }
+    } finally {
+      await reset();
+    }
   }
 
   /// Ends the previous build and starts the next one with a fresh build

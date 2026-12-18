@@ -26,6 +26,25 @@ final class AssetReadContent {
   AssetContent? _analyzerContent;
   AssetContent get analyzerContent =>
       _analyzerContent ??= AssetContent.bytes(bytes);
+  // Only a successful lossless UTF-8 round trip can supply the digest
+  // of the decoded string. A leading BOM disappears during decoding.
+  String? digestOfAnalyzerText(String text) {
+    final content = _analyzerContent;
+    if (content == null ||
+        text.isEmpty ||
+        (bytes.length >= 3 &&
+            bytes[0] == 0xef &&
+            bytes[1] == 0xbb &&
+            bytes[2] == 0xbf)) {
+      return null;
+    }
+    try {
+      return identical(content.stringValue(), text) ? contentDigest : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
   String? _digest;
 
   String? get cachedContentDigest => _digest;
@@ -73,6 +92,11 @@ final class AssetReadCache extends MapBase<AssetId, List<int>> {
 
   void beginWatchBuild() {
     _snapshotReady = false;
+    // A package can finish without ever using the resolver.
+    if (!_contents.values.any((entry) => entry._analyzerContent != null)) {
+      _contents.clear();
+      return;
+    }
     _previous.clear();
     var bytes = 0;
     for (final entry in _contents.entries) {

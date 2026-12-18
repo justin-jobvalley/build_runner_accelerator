@@ -72,9 +72,18 @@ final class AssetDepsCache {
     return '$id\n$contentDigest';
   }
 
+  // A watch hint is consumed at most once. A changed digest always misses.
+  final _primed = <String, AssetDeps>{};
+
+  void prime(String key) {
+    if (_primed.length >= 8192) return;
+    final deps = _lookup(key);
+    if (deps != null) _primed[key] = deps;
+  }
+
   AssetDeps? lookup(String key) {
     final timer = workerSummaryMetrics.startTimer();
-    final deps = _lookup(key);
+    final deps = _primed.remove(key) ?? _lookup(key);
     if (timer != null) {
       workerSummaryMetrics.recordDepParseCacheLookup(
         timer.elapsedMicroseconds,

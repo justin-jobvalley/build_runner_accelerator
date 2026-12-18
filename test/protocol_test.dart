@@ -120,6 +120,21 @@ Map<String, dynamic> _buildMsg({
 };
 
 void main() {
+  test('watch warmup must name a source in a bounded list', () {
+    const source = 'app|lib/a.dart';
+    WorkerMessage decode(List<String> sources) => WorkerMessage.decode({
+      'v': 1,
+      'type': 'warm_watch',
+      'entry': source,
+      'sources': sources,
+    });
+    final request = decode([source]) as WorkerWarmWatchMessage;
+    expect(request.entry, source);
+    expect(request.sources, [source]);
+    expect(() => decode(['app|lib/b.dart']), throwsFormatException);
+    expect(() => decode(List.filled(8193, source)), throwsFormatException);
+  });
+
   group('WorkerMessage.decode', () {
     test('decodes cache deltas on clean resolver resets', () {
       final dictionary = <String>[];

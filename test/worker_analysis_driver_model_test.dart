@@ -2268,13 +2268,6 @@ void main() {
         );
 
         final refreshIndices = <int>[];
-        runtime.resolver.model.debugBeforeBatchFileRefresh = (path, index) {
-          refreshIndices.add(index);
-          if (index == 1) {
-            throw StateError('injected concurrent refresh failure');
-          }
-        };
-
         runtime.io.beginAction(
           rpc: _missingRpc(),
           package: pkg,
@@ -2297,17 +2290,41 @@ void main() {
           );
           final stepResolver = await runtime.resolver.get(step);
           try {
-            // Launch two concurrent libraryFor(libA) calls plus concurrent
-            // isLibrary/compilationUnitFor calls before poisoning occurs.
-            // Call 1 adds libA to BuildStepResolver._entryPoints, enters
-            // updateDriver, fails mid-batch, and poisons the driver. Call 2
-            // finds libA already cached in _entryPoints and skips updateDriver;
-            // the guarded driver pool must reject Call 2 (and the sibling calls)
-            // with the poison error before entering analyzer resolution.
+            // Both library calls must race for the same entrypoint. A syntax
+            // probe can overtake them while they wait on the startup gate.
+            // Start the probes inside the first refresh, before poisoning,
+            // so the first library call always owns the failing update.
             Object? firstError;
             Object? secondError;
             Object? isLibError;
             Object? unitError;
+            late List<Future<void>> probes;
+            runtime.resolver.model.debugBeforeBatchFileRefresh = (path, index) {
+              refreshIndices.add(index);
+              if (index == 0) {
+                probes = [
+                  stepResolver
+                      .isLibrary(libA)
+                      .then<void>(
+                        (_) => fail(
+                          'queued isLibrary should fail with poison error',
+                        ),
+                        onError: (Object e) => isLibError = e,
+                      ),
+                  stepResolver
+                      .compilationUnitFor(libA)
+                      .then<void>(
+                        (_) => fail(
+                          'queued compilationUnitFor should fail with poison error',
+                        ),
+                        onError: (Object e) => unitError = e,
+                      ),
+                ];
+              }
+              if (index == 1) {
+                throw StateError('injected concurrent refresh failure');
+              }
+            };
             await Future.wait([
               stepResolver
                   .libraryFor(libA)
@@ -2324,22 +2341,8 @@ void main() {
                         fail('queued libraryFor should fail with poison error'),
                     onError: (Object e) => secondError = e,
                   ),
-              stepResolver
-                  .isLibrary(libA)
-                  .then<void>(
-                    (_) =>
-                        fail('queued isLibrary should fail with poison error'),
-                    onError: (Object e) => isLibError = e,
-                  ),
-              stepResolver
-                  .compilationUnitFor(libA)
-                  .then<void>(
-                    (_) => fail(
-                      'queued compilationUnitFor should fail with poison error',
-                    ),
-                    onError: (Object e) => unitError = e,
-                  ),
             ]);
+            await Future.wait(probes);
 
             expect(refreshIndices, [0, 1]);
             expect(runtime.resolver.isPoisoned, isTrue);
