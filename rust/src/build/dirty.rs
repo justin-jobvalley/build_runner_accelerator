@@ -278,7 +278,8 @@ fn roots_from_sample(
                 current_snapshot,
                 &current_output_digests,
                 cutoff.is_some_and(|evidence| {
-                    spec.instance.api_cutoff && evidence.waives_source(&key)
+                    (spec.instance.api_cutoff || evidence.local_part.is_some())
+                        && evidence.waives_source(&key)
                 }),
             ),
             _ => true,
@@ -1767,7 +1768,21 @@ fn expand_legacy(
             if obligated {
                 ancestors_seen.clear();
             }
-            if api_keyed || obligated {
+            // Do not memoize a walk whose consumers can be waived. Another
+            // output may reach the same ancestors without the waiver.
+            let local_part = cutoff.is_some_and(|evidence| {
+                evidence
+                    .local_part
+                    .as_ref()
+                    .is_some_and(|(owner, part)| producer.as_ref() == Some(owner) && output == part)
+            });
+            if local_part {
+                resolver_keys.extend(dependents.entrypoint_consumers(
+                    output,
+                    parents_by_asset,
+                    &mut BTreeSet::new(),
+                ));
+            } else if api_keyed || obligated {
                 resolver_keys.extend(dependents.entrypoint_consumers(
                     output,
                     parents_by_asset,
@@ -1788,11 +1803,12 @@ fn expand_legacy(
             }
             if let Some(evidence) = cutoff {
                 resolver_keys.retain(|key| {
-                    !(api_keyed
-                        && evidence.waives_source(key)
-                        && specs_by_key
-                            .get(*key)
-                            .is_some_and(|spec| spec.instance.api_cutoff)
+                    !(local_part && evidence.clean_actions.contains(*key)
+                        || api_keyed
+                            && evidence.waives_source(key)
+                            && specs_by_key
+                                .get(*key)
+                                .is_some_and(|spec| spec.instance.api_cutoff)
                         || producer.as_ref().is_some_and(|producer_key| {
                             !impact.resolver_only
                                 && matches!(impact.visibility, ChangeVisibility::All)

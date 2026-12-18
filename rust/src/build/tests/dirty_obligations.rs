@@ -13,6 +13,7 @@ fn dirty_key_set(dirty: &[BuildSpec]) -> BTreeSet<String> {
 
 fn empty_evidence() -> CutoffEvidence {
     CutoffEvidence {
+        local_part: None,
         clean_actions: BTreeSet::new(),
         deferred: BTreeMap::new(),
         learned_edges: BTreeMap::new(),
@@ -1152,4 +1153,36 @@ fn obligation_attribution_randomized_set_equivalence_against_legacy() {
             "dirty set mismatch on randomized case {case_idx}"
         );
     }
+}
+
+#[test]
+fn local_edit_never_waives_a_second_output_on_the_same_import_path() {
+    let builder = configured_builder("gen", "app:root", 0, 0);
+    let primary = build_spec(&builder, "app|lib/a.dart", &["app|lib/a.g.dart"]);
+    let second = build_spec(&builder, "app|lib/b.dart", &["app|lib/b.g.dart"]);
+    let consumer = build_spec(&builder, "app|lib/c.dart", &["app|lib/c.g.dart"]);
+    let specs = [primary.clone(), second.clone(), consumer.clone()];
+    let mut state = GraphState::default();
+    let mut reader = action_state(&consumer);
+    reader.resolver_entrypoints = vec![consumer.input.clone()];
+    state.actions.insert(consumer.action_key(), reader);
+    state
+        .resolver_dep_graph
+        .insert(consumer.input.clone(), vec!["app|lib/middle.dart".into()]);
+    state.resolver_dep_graph.insert(
+        "app|lib/middle.dart".into(),
+        vec![primary.outputs[0].clone(), second.outputs[0].clone()],
+    );
+    let mut evidence = empty_evidence();
+    evidence.local_part = Some((primary.action_key(), primary.outputs[0].clone()));
+    evidence.clean_actions.insert(consumer.action_key());
+
+    let scheduled = |dirty: &[BuildSpec]| {
+        expand_sets(dirty, &specs, &state, &[], Some(&evidence))
+            .0
+            .contains(&consumer.action_key())
+    };
+    assert!(!scheduled(std::slice::from_ref(&primary)));
+    assert!(scheduled(&[primary.clone(), second.clone()]));
+    assert!(scheduled(&[second, primary]));
 }

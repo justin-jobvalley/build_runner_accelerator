@@ -88,6 +88,7 @@ Benchmarks and mechanical refactors do not need one.
 | [0074](0074-worker-and-sdk-cache-inputs.md) | Share compiled workers and SDK summaries by their inputs |
 | [0075](0075-dependency-aware-worker-scheduling.md) | Dependency-aware scheduling experiments |
 | [0076](0076-hermetic-ci-reuse.md) | Configuration and build result reuse for isolated CI |
+| [0077](0077-local-edit.md) | Scope resolver reuse to one declared edit |
 
 The worker wire contract is in [protocol v1](../../protocol/v1.md). Release
 artifacts and launcher behavior are in

@@ -4,6 +4,7 @@ mod cutoff;
 mod dirty;
 mod execution;
 mod filtered;
+mod local_edit;
 mod part_directive;
 mod planning;
 mod prefilter;
@@ -367,6 +368,22 @@ pub(crate) fn run_with_config_session(
         &mut schedule_observation,
     )?;
     let mut cutoff_pool = cutoff_pool;
+    let cutoff_evidence = if options.command == "build"
+        && options.api_cutoff.is_empty()
+        && !has_shared_parts
+        && !settings.keeps_modified_outputs()
+        && !settings.only_check
+        && cache_source_conflicts.is_empty()
+        && !state.was_filtered
+        && state.is_compatible(&config_digest)
+    {
+        local_edit::assess(&workspace, &state, &current_snapshot, &dirty_context, &plan)
+    } else {
+        cutoff_evidence
+    };
+    let local_edit = cutoff_evidence
+        .as_ref()
+        .is_some_and(|e| e.local_part.is_some());
     let dirty = crate::wall::Span::new("dirty_check");
     let dirty_plan = dirty::analyze(
         &workspace,
@@ -495,6 +512,13 @@ pub(crate) fn run_with_config_session(
     let mut generated_assets = state.recorded_generated_assets();
     generated_assets.extend(state.watch_generated_sources.iter().cloned());
     generated_assets.extend(expected_outputs.iter().cloned());
+    // A speculative build may consume a verified graph, but can never
+    // establish a reusable baseline for another build.
+    let config_digest = if local_edit {
+        format!("local-edit:{config_digest}")
+    } else {
+        config_digest
+    };
     let committing = crate::wall::Span::new("commit");
     let graph_metrics = commit::commit(
         &mut state,

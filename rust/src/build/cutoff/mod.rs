@@ -48,7 +48,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// The outcome of a stage 4 preflight: the actions whose resolver
 /// observations are proven unchanged, plus the fingerprints and edges the
 /// preflight learned, to merge into the graph with the build's save.
+#[derive(Default)]
 pub(super) struct CutoffEvidence {
+    /// Explicit local-observation contract (ADR 0077), scoped to one producer and part.
+    pub(super) local_part: Option<(String, String)>,
     pub(super) clean_actions: BTreeSet<String>,
     pub(super) deferred: DeferredActions,
     pub(super) learned_edges: BTreeMap<String, Vec<String>>,
@@ -1715,6 +1718,7 @@ pub(super) fn evaluate(
             .all(|obligation| !deferred.contains_key(&obligation.producer))
     }));
     CutoffEvidence {
+        local_part: None,
         clean_actions,
         deferred,
         learned_edges,

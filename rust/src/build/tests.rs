@@ -2290,6 +2290,7 @@ fn api_cutoff_evidence_waives_resolver_only_dirtiness() -> io::Result<()> {
         "resolver taint must dirty the action without evidence"
     );
     let evidence = CutoffEvidence {
+        local_part: None,
         deferred: BTreeMap::new(),
         clean_actions: BTreeSet::from([case.key.clone()]),
         learned_edges: BTreeMap::new(),
@@ -7994,5 +7995,133 @@ fn workspace_execution_configures_new_deferred_pool_but_preserves_borrowed_pool(
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn local_edit_requires_one_existing_library_and_explicit_resolver_contract() -> io::Result<()> {
+    use super::{local_edit, planning::PlannedActions, shared_parts::SharedLibraryPlan};
+    use crate::snapshot::AssetSnapshot;
+    use crate::visibility::AssetVisibility;
+    let temp = TemporaryWorkspace::new()?;
+    let workspace = Workspace::load(temp.0.clone())?;
+    let input = "app|lib/model.dart";
+    let part = "app|lib/model.gen.dart";
+    fs::create_dir_all(temp.0.join("lib"))?;
+    let original = "part 'model.gen.dart'; class Old {}";
+    let edited = original.replace("Old", "New");
+    fs::write(temp.0.join("lib/model.dart"), &edited)?;
+    let builder = configured_builder("producer", "app:root", 0, 0);
+    let mut producer = build_spec(&builder, input, &[part]);
+    let instance = Arc::get_mut(&mut Arc::get_mut(&mut producer).unwrap().instance).unwrap();
+    instance.part_directive_suffix = Some(".gen.dart".into());
+    instance.is_root = true;
+    let mut state = GraphState::default();
+    for asset in [input, part] {
+        state.assets.insert(
+            asset.into(),
+            AssetSnapshot {
+                exists: true,
+                digest: "old".into(),
+                size: 3,
+                stamp: None,
+            },
+        );
+    }
+    state.assets.get_mut(input).unwrap().digest = crate::digest::digest_bytes(original.as_bytes());
+    state.output_locations.insert(part.into(), false);
+    state
+        .resolver_dep_graph
+        .insert(input.into(), vec![part.into()]);
+    state.actions.insert(
+        producer.action_key(),
+        ActionState {
+            builder: "producer".into(),
+            input: input.into(),
+            outputs: vec![part.into()],
+            output_digests: BTreeMap::from([(part.into(), "old".into())]),
+            status: "success".into(),
+            ..Default::default()
+        },
+    );
+    let other = "app|lib/other.dart";
+    let reader = ActionState {
+        input: other.into(),
+        builder: "consumer".into(),
+        status: "success".into(),
+        resolver_entrypoints: vec![other.into()],
+        resolver_reads: vec![input.into(), part.into()],
+        ..Default::default()
+    };
+    for (name, action) in [
+        ("eligible", reader.clone()),
+        (
+            "direct",
+            ActionState {
+                reads: vec![input.into()],
+                ..reader.clone()
+            },
+        ),
+        (
+            "content",
+            ActionState {
+                resolver_content_reads: vec![part.into()],
+                ..reader.clone()
+            },
+        ),
+        (
+            "foreign",
+            ActionState {
+                resolver_entrypoints: vec![other.into(), input.into()],
+                ..reader.clone()
+            },
+        ),
+        (
+            "not_listed",
+            ActionState {
+                builder: "unknown".into(),
+                ..reader
+            },
+        ),
+    ] {
+        state.actions.insert(name.into(), action);
+    }
+    let specs = vec![producer];
+    let config = dirty_test_config(&[builder]);
+    let plan = PlannedActions {
+        visibility: AssetVisibility::from_specs(&specs, &state, &config),
+        generated_output_locations: BTreeMap::from([(part.into(), (BuildTo::Source, false))]),
+        shared_libraries: SharedLibraryPlan::new(&specs, &config.builders),
+        specs,
+    };
+    let check = |current: &crate::snapshot::Snapshot, value: &str| {
+        local_edit::assess_contract(
+            &workspace,
+            &state,
+            current,
+            &state.dirty_context(current),
+            &plan,
+            value,
+        )
+    };
+    let contract =
+        r#"{"input":"lib/model.dart","builders":["consumer"],"before":"Old","after":"New"}"#;
+    let mut current = state.assets.clone();
+    assert!(check(&current, contract).is_none());
+    current.get_mut(input).unwrap().digest = crate::digest::digest_bytes(edited.as_bytes());
+    assert!(check(&current, "{}").is_none());
+    assert!(check(&current, &contract.replace("Old", "unrelated")).is_none());
+    assert!(check(&current, &contract.replace("New", "missing")).is_none());
+    let evidence = check(&current, contract).expect("one existing part");
+    assert_eq!(evidence.clean_actions, BTreeSet::from(["eligible".into()]));
+    assert_eq!(
+        evidence.local_part,
+        Some((plan.specs[0].action_key(), part.into()))
+    );
+    current.get_mut(part).unwrap().digest = "manual edit".into();
+    assert!(check(&current, contract).is_none());
+    current.get_mut(part).unwrap().digest = "old".into();
+    current.remove(input);
+    assert!(check(&current, contract).is_none());
     Ok(())
 }
