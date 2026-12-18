@@ -18,7 +18,7 @@ const BEFORE: &str = "AnalysisOptionsImpl()\n          // ignore: deprecated_mem
 const AFTER: &str = "workerAnalysisOptions(_featureSet(\n            enableExperiments: enabledExperiments,\n          )),";
 
 pub(crate) fn package_config(root: &Path) -> io::Result<PathBuf> {
-    let isolated = root.join(crate::compile_isolation::CONFIG);
+    let isolated = root.join(crate::compile_isolation::selector());
     if crate::compile_isolation::enabled() && isolated.is_file() {
         return Ok(isolated);
     }

@@ -11,10 +11,19 @@ use std::path::{Path, PathBuf};
 pub(crate) const ENV: &str = "BUILD_RUNNER_ACCELERATOR_EXPERIMENTAL_COMPILE_ISOLATION";
 pub(crate) const CONFIG: &str =
     ".dart_tool/build_runner_accelerator/compile-isolation-package_config.json";
+const REUSE_CONFIG: &str = ".dart_tool/build_runner_accelerator/worker-reuse-package_config.json";
 type Sources = BTreeMap<PathBuf, Vec<u8>>;
 
 pub(crate) fn enabled() -> bool {
-    std::env::var(ENV).as_deref() == Ok("1")
+    matches!(std::env::var(ENV).as_deref(), Ok("1" | "reuse"))
+}
+
+pub(crate) fn selector() -> &'static str {
+    if std::env::var(ENV).as_deref() == Ok("reuse") {
+        REUSE_CONFIG
+    } else {
+        CONFIG
+    }
 }
 
 fn error(message: impl std::fmt::Display) -> io::Error {
@@ -50,15 +59,20 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
             return Err(error(format!("duplicate package {name}")));
         }
     }
-    let selections = &crate::dependency_patches::ISOLATION;
+    let reuse = selector() == REUSE_CONFIG;
+    let selections: &[_] = if reuse {
+        &crate::dependency_patches::WORKER_REUSE
+    } else {
+        &crate::dependency_patches::ISOLATION
+    };
     // Bind reuse to the complete incoming resolution and canonical package roots.
     let input = digest_bytes(&serde_json::to_vec(&(
-        crate::dependency_patches::isolation_identity(),
+        crate::dependency_patches::isolation_identity(reuse),
         &incoming,
         &roots,
     ))?);
     if validation::reuse(root, &input) {
-        return Ok(root.join(CONFIG));
+        return Ok(root.join(selector()));
     }
     let watched = selections
         .iter()
@@ -84,6 +98,11 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
             .find_map(|line| line.strip_prefix("version: "))
             .map(str::trim)
             .unwrap_or("");
+        if reuse && !package.supports(version) {
+            return Err(error(format!(
+                "unsupported {name} {version} for worker reuse"
+            )));
+        }
         let patch = package.select(version);
         let mut package_files = Sources::new();
         collect(source, Path::new("lib"), &mut package_files)?;
@@ -115,7 +134,7 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
         package["rootUri"] = Value::String(file_uri(&path));
     }
     config["buildRunnerAcceleratorCompileIsolation"] = Value::String(identity);
-    let path = crate::runner_compatibility::publish_config_at(root, CONFIG, &config)?;
+    let path = crate::runner_compatibility::publish_config_at(root, selector(), &config)?;
     validation::save(root, input, before, &slot, &files, &config);
     Ok(path)
 }
@@ -206,7 +225,7 @@ mod validation {
         let save = || -> io::Result<()> {
             let mut outputs = Snapshot(Vec::new());
             outputs.tree(slot)?;
-            let selector = root.join(CONFIG);
+            let selector = root.join(selector());
             outputs.0.push((selector.clone(), stamp(&selector)?));
             // Capture metadata before validating bytes, then check it again.
             // A racing source/copy edit must never mint a reusable receipt.
@@ -332,6 +351,54 @@ mod tests {
             .find(|p| p["name"] == name)
             .unwrap();
         resolve_uri(Path::new("/"), entry["rootUri"].as_str().unwrap())
+    }
+
+    #[test]
+    fn worker_reuse_isolates_patches_and_rejects_untested_versions() {
+        const CHILD: &str = "BRA_REUSE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "compile_isolation::tests::worker_reuse_isolates_patches_and_rejects_untested_versions"])
+                .env(CHILD, "1").env(ENV, "reuse").status().unwrap().success());
+            return;
+        }
+        let fixture = Fixture::new();
+        let patches = crate::dependency_patches::WORKER_REUSE
+            .iter()
+            .map(|package| package.select(""))
+            .collect::<Vec<_>>();
+        let originals = crate::dependency_patches::preimages(&patches);
+        for (path, data) in &originals {
+            let path = fixture.0.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        }
+        let workspace = Workspace::load(fixture.0.clone()).unwrap();
+        let (path, contents) = workspace.compiler_package_config();
+        assert_eq!(path, fixture.0.join(REUSE_CONFIG));
+        assert_eq!(
+            crate::runner_compatibility::package_config(&fixture.0).unwrap(),
+            path
+        );
+        let config: Value = serde_json::from_str(contents).unwrap();
+        for (path, original) in originals {
+            let name = path.iter().next().unwrap().to_str().unwrap();
+            let copy = copied_root(&config, name).join(path.strip_prefix(name).unwrap());
+            assert_ne!(fs::read(copy).unwrap(), original);
+            assert_eq!(fs::read(fixture.0.join(path)).unwrap(), original);
+        }
+        assert!(!fixture.0.join(CONFIG).exists());
+        fs::write(
+            fixture.0.join("analyzer/pubspec.yaml"),
+            "name: analyzer\nversion: 99.0.0\n",
+        )
+        .unwrap();
+        assert!(
+            Workspace::load(fixture.0.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported analyzer")
+        );
     }
 
     #[test]

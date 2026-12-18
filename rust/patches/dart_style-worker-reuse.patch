@@ -1,0 +1,31 @@
+--- a/dart_style/lib/src/dart_formatter.dart
++++ b/dart_style/lib/src/dart_formatter.dart
+@@ -113 +113,5 @@
++  // Memoize only successful whole-unit formatting with default options.
++  static final _recent = <(String, String), String>{};
++  static int _units = 0;
++
+   /// Formats the given [source] string containing an entire Dart compilation
+@@ -119 +123,22 @@
+   String format(String source, {Object? uri}) {
++    if (uri != null || _lineEnding != null || pageWidth != defaultPageWidth ||
++        indent != 0 || trailingCommas != TrailingCommas.automate ||
++        experimentFlags.isNotEmpty || source.length > 512 * 1024) {
++      return _formatUncached(source, uri: uri);
++    }
++    final key = (languageVersion.toString(), source);
++    final hit = _recent[key];
++    if (hit != null) return hit;
++    final result = _formatUncached(source);
++    if (result.length > 512 * 1024) return result;
++    while (_units + source.length + result.length > 4 * 1024 * 1024 ||
++        _recent.length >= 512) {
++      final first = _recent.keys.first;
++      _units -= first.$2.length + _recent.remove(first)!.length;
++    }
++    _recent[key] = result;
++    _units += source.length + result.length;
++    return result;
++  }
++
++  String _formatUncached(String source, {Object? uri}) {

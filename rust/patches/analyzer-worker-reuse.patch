@@ -1,0 +1,24 @@
+--- a/analyzer/lib/src/dart/analysis/session.dart
++++ b/analyzer/lib/src/dart/analysis/session.dart
+@@ -5 +5,2 @@
++import 'dart:async' as dartAsync;
+ import 'package:analyzer/dart/analysis/analysis_context.dart';
+@@ -100,2 +101,16 @@
+-    return _driver.getParsedLibraryByUri(element.uri);
+-  }
++    // BuildLogLogger gives each builder invocation a separate zone. Reuse
++    // only its last successful lookup, never across sessions or changes.
++    final zone = dartAsync.Zone.current;
++    if (identical(zone, dartAsync.Zone.root) ||
++        _driver.hasPendingFileChanges ||
++        !identical(_driver.currentSession, this)) {
++      return _driver.getParsedLibraryByUri(element.uri);
++    }
++    final last = _lastParsed[zone];
++    if (last != null && identical(last.$1, element)) return last.$2;
++    final result = _driver.getParsedLibraryByUri(element.uri);
++    if (result is ParsedLibraryResult) _lastParsed[zone] = (element, result);
++    return result;
++  }
++
++  final _lastParsed = Expando<(LibraryElement, ParsedLibraryResult)>();

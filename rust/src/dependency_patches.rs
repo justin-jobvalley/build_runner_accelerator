@@ -18,6 +18,12 @@ pub(crate) struct PackagePatches {
 }
 
 impl PackagePatches {
+    pub(crate) fn supports(&self, version: &str) -> bool {
+        self.variants
+            .iter()
+            .any(|variant| variant.versions.contains(&version))
+    }
+
     pub(crate) fn select(&self, version: &str) -> &'static str {
         self.variants
             .iter()
@@ -61,11 +67,34 @@ pub(crate) const ISOLATION: [PackagePatches; 4] = [
         }],
     },
 ];
+pub(crate) const WORKER_REUSE: [PackagePatches; 2] = [
+    PackagePatches {
+        name: "analyzer",
+        variants: &[PatchVariant {
+            versions: &["14.7.0"],
+            patch: include_str!("../patches/analyzer-worker-reuse.patch"),
+        }],
+    },
+    PackagePatches {
+        name: "dart_style",
+        variants: &[PatchVariant {
+            versions: &["3.1.14"],
+            patch: include_str!("../patches/dart_style-worker-reuse.patch"),
+        }],
+    },
+];
+
 pub(crate) const RESOLVER: &str = include_str!("../patches/build_runner-resolver-options.patch");
 
 /// Computed once per frontend process; warm preparations hash only this digest.
-pub(crate) fn isolation_identity() -> &'static str {
+pub(crate) fn isolation_identity(reuse: bool) -> &'static str {
     static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static REUSE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if reuse {
+        return REUSE.get_or_init(|| {
+            crate::digest::digest_bytes(&serde_json::to_vec(&WORKER_REUSE).unwrap())
+        });
+    }
     IDENTITY.get_or_init(|| crate::digest::digest_bytes(&serde_json::to_vec(&ISOLATION).unwrap()))
 }
 
