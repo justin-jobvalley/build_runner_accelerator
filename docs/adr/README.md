@@ -95,6 +95,7 @@ Benchmarks and mechanical refactors do not need one.
 | [0081](0081-watch-startup.md) | Prepare the first watch rebuild |
 | [0082](0082-worker-aot-inlining.md) | Limit inlining for compiled workers |
 | [0083](0083-worker-reuse.md) | Experimental reuse inside a worker |
+| [0084](0084-import-indexes.md) | Share imported names during type resolution |
 
 The worker wire contract is in [protocol v1](../../protocol/v1.md). Release
 artifacts and launcher behavior are in
