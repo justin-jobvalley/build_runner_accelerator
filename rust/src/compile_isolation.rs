@@ -273,21 +273,15 @@ mod validation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
     use crate::workspace::Workspace;
     use std::process::Command;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    struct Fixture(PathBuf);
-    impl Fixture {
-        fn new() -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "compile isolation ü # {}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+    impl TempDir {
+        fn isolation_fixture() -> Self {
+            let mut dir = TempDir::new("compile isolation ü #");
+            dir.0 = canonicalize(dir.path()).unwrap();
+            let root = dir.path();
             fs::create_dir_all(root.join(".dart_tool")).unwrap();
             fs::write(root.join("pubspec.yaml"), "name: app\n").unwrap();
             let mut entries =
@@ -327,7 +321,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            Self(canonicalize(root).unwrap())
+            dir
         }
 
         fn config(&self) -> Value {
@@ -335,11 +329,6 @@ mod tests {
                 &fs::read(self.0.join(".dart_tool/package_config.json")).unwrap(),
             )
             .unwrap()
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -362,7 +351,7 @@ mod tests {
                 .env(CHILD, "1").env(ENV, "reuse").status().unwrap().success());
             return;
         }
-        let fixture = Fixture::new();
+        let fixture = TempDir::isolation_fixture();
         let patches = crate::dependency_patches::WORKER_REUSE
             .iter()
             .map(|package| package.select(""))
@@ -403,7 +392,7 @@ mod tests {
 
     #[test]
     fn source_copies_are_immutable_content_keyed_and_fail_closed_on_damage() {
-        let fixture = Fixture::new();
+        let fixture = TempDir::isolation_fixture();
         let original = fixture.config();
         let original_process = fs::read(
             fixture
@@ -466,7 +455,7 @@ mod tests {
 
     #[test]
     fn unknown_versions_try_latest_patch_and_changed_context_fails_closed() {
-        let fixture = Fixture::new();
+        let fixture = TempDir::isolation_fixture();
         for package in crate::dependency_patches::ISOLATION {
             fs::write(
                 fixture.0.join(package.name).join("pubspec.yaml"),
@@ -490,7 +479,7 @@ mod tests {
         );
         assert_eq!(fs::read(fixture.0.join(CONFIG)).unwrap(), selected);
 
-        let fresh = Fixture::new();
+        let fresh = TempDir::isolation_fixture();
         fs::write(
             fresh.0.join("dart_style/lib/src/dart_formatter.dart"),
             "changed import\n",
@@ -502,7 +491,7 @@ mod tests {
 
     #[test]
     fn optional_license_is_copied_when_present_and_absence_is_reusable() {
-        let fixture = Fixture::new();
+        let fixture = TempDir::isolation_fixture();
         let original = fixture.config();
         let license = fixture.0.join("build_runner_accelerator/LICENSE");
         fs::remove_file(&license).unwrap();
@@ -540,7 +529,7 @@ mod tests {
 
     #[test]
     fn source_edits_select_another_generation() {
-        let fixture = Fixture::new();
+        let fixture = TempDir::isolation_fixture();
         let path = prepare(&fixture.0, fixture.config()).unwrap();
         let before = fs::read(&path).unwrap();
         let source = fixture.0.join("analyzer/lib/src/dart/sdk/sdk.dart");
@@ -569,7 +558,7 @@ mod tests {
     #[test]
     fn warm_receipt_detects_same_size_edits_even_with_restored_mtime() {
         for copied in [false, true] {
-            let fixture = Fixture::new();
+            let fixture = TempDir::isolation_fixture();
             fs::write(fixture.0.join("analyzer/lib/stamp.txt"), "before").unwrap();
             let selector = prepare(&fixture.0, fixture.config()).unwrap();
             let key = receipt_input(&fixture.0);
@@ -605,7 +594,7 @@ mod tests {
     #[test]
     fn warm_receipt_detects_membership_and_selector_changes() {
         for change in ["add", "delete", "replace", "selector", "config"] {
-            let fixture = Fixture::new();
+            let fixture = TempDir::isolation_fixture();
             let selector = prepare(&fixture.0, fixture.config()).unwrap();
             let key = receipt_input(&fixture.0);
             let source = fixture.0.join("analyzer/lib/src/dart/sdk/sdk.dart");
@@ -635,7 +624,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn missing_or_malformed_receipt_revalidates_without_changing_identity() {
-        let fixture = Fixture::new();
+        let fixture = TempDir::isolation_fixture();
         let selector = prepare(&fixture.0, fixture.config()).unwrap();
         let expected = fs::read(&selector).unwrap();
         let receipt = fixture
@@ -695,7 +684,7 @@ mod tests {
             );
             return;
         }
-        let fixture = Fixture::new();
+        let fixture = TempDir::isolation_fixture();
         assert!(Command::new(std::env::current_exe().unwrap()).args(["--exact", "compile_isolation::tests::environment_switch_keeps_original_assets_and_separates_identity", "--nocapture"]).env(CHILD, &fixture.0).env(ENV, "1").status().unwrap().success());
     }
 }
