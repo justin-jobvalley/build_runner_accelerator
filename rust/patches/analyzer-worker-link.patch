@@ -14,7 +14,7 @@
 +    // Restrict requirement checking to linked bundles. Keep full
 +    // invalidation for analysis results, diagnostics and builder actions.
 +    withFineDependencies: false,
-+    buildSdkKey: 'build-sdk-1.${sha256.convert(sdkSummaryBytes)}',
++    buildSdkDigest: sha256.convert(sdkSummaryBytes).toString(),
 +    shouldReportInconsistentAnalysisException: false,
 --- a/analyzer/lib/src/dart/analysis/driver.dart
 +++ b/analyzer/lib/src/dart/analysis/driver.dart
@@ -22,139 +22,110 @@
 -  final bool withFineDependencies;
 -
 +  final bool withFineDependencies;
-+  final String? buildSdkKey;
++  final String? buildSdkDigest;
 +
 @@ -324,2 +325,3 @@
 -    required this.withFineDependencies,
 -    this.ownedFiles,
 +    required this.withFineDependencies,
-+    this.buildSdkKey,
++    this.buildSdkDigest,
 +    this.ownedFiles,
-@@ -423,4 +425,5 @@
+@@ -349,2 +351,3 @@
+-         declaredVariables ?? DeclaredVariables(),
+-         sdkLanguageVersion: _sourceFactory.dartSdk!.languageVersion,
++         declaredVariables ?? DeclaredVariables(),
++         buildSdkDigest: buildSdkDigest,
++         sdkLanguageVersion: _sourceFactory.dartSdk!.languageVersion,
+@@ -423,4 +426,5 @@
 -      externalSummaries: _externalSummaries,
 -      fileSystemState: _fsState,
 -      withFineDependencies: withFineDependencies,
 -    );
 +      externalSummaries: _externalSummaries,
-+      buildSdkKey: buildSdkKey,
++
 +      fileSystemState: _fsState,
-+      withFineDependencies: withFineDependencies || buildSdkKey != null,
++      withFineDependencies: withFineDependencies || buildSdkDigest != null,
 +    );
-@@ -1722,3 +1725,4 @@
+@@ -1722,3 +1726,4 @@
 -      testData: testView?.fileSystem,
 -      withFineDependencies: withFineDependencies,
 -    );
 +      testData: testView?.fileSystem,
-+      selectiveLinking: buildSdkKey != null,
-+      withFineDependencies: withFineDependencies || buildSdkKey != null,
++      selectiveLinking: buildSdkDigest != null,
++      withFineDependencies: withFineDependencies || buildSdkDigest != null,
 +    );
+@@ -2534,2 +2539,3 @@
+-    DeclaredVariables declaredVariables, {
+-    required Version sdkLanguageVersion,
++    DeclaredVariables declaredVariables, {
++    String? buildSdkDigest,
++    required Version sdkLanguageVersion,
+@@ -2540,2 +2546,3 @@
+-    buffer.addLanguageVersion(sdkLanguageVersion);
+-    _addDeclaredVariablesToSignature(buffer, declaredVariables);
++    buffer.addLanguageVersion(sdkLanguageVersion);
++    if (buildSdkDigest != null) buffer.addString(buildSdkDigest);
++    _addDeclaredVariablesToSignature(buffer, declaredVariables);
 --- a/analyzer/lib/src/fine/library_manifest.dart
 +++ b/analyzer/lib/src/fine/library_manifest.dart
-@@ -283,2 +283,9 @@
--        .toList(growable: false);
--  }
-+        .toList(growable: false);
-+  }
+@@ -261,2 +261,13 @@
+-
+-  /// Key: an element from [inputLibraries].
 +
-+  // SDK summaries contain linked declarations without FileState objects.
-+  LibraryManifestBuilder.forBuildSdk(this.elementFactory, Iterable<Uri> uris)
-+    : inputLibraries = const [],
-+      inputManifests = const {} {
-+    libraryElements = uris.map(elementFactory.libraryOfUri2).toList();
-+  }
++  // Whole-library dependencies are already pinned by the cycle key.
++  // Only inherited members and re-exports need an explicit item id.
++  // A new element instance conservatively receives a fresh identity.
++  bool _isCoarse(LibraryElementImpl library) =>
++      library.manifest == null &&
++      inputLibraries.first.libraryCycle.requestedPackage == true;
++
++  static final _coarseIds = Expando<ManifestItemId>();
++  static ManifestItemId _coarseId(Element element) =>
++      _coarseIds[element] ??= ManifestItemId.generate();
++
++  /// Key: an element from [inputLibraries].
+@@ -461,2 +472,6 @@
+-        var extensionName = extensionElement.lookupName?.asLookupName;
+-        var extensionLibraryManifest =
++        var extensionName = extensionElement.lookupName?.asLookupName;
++        if (_isCoarse(extensionElement.library)) {
++          extensionIds.add(_coarseId(extensionElement));
++          continue;
++        }
++        var extensionLibraryManifest =
+@@ -749,9 +764,5 @@
+-
+-        // Every library has a manifest at this point.
+-        // We already set manifests for the current cycle.
+-        var elementLibraryManifest = elementLibrary.manifest!.instance;
+-
+-        // We use the manifest of the library that declares this element.
+-        // So, the element must be declared in the manifest.
+-        var id = elementLibraryManifest.getDeclaredId(lookupName)!;
+-        manifest.reExportMap[lookupName] = id;
++
++        final id = _isCoarse(elementLibrary)
++            ? _coarseId(element)
++            : elementLibrary.manifest!.instance.getDeclaredId(lookupName)!;
++        manifest.reExportMap[lookupName] = id;
+@@ -1605,2 +1616,5 @@
+-
+-    return elementFactory.getElementId(element)!;
++
++    if (_isCoarse(enclosingElement.library)) {
++      return _coarseId(element);
++    }
++    return elementFactory.getElementId(element)!;
 --- a/analyzer/lib/src/dart/analysis/library_context.dart
 +++ b/analyzer/lib/src/dart/analysis/library_context.dart
-@@ -69,4 +69,5 @@
--    required this.withFineDependencies,
--    required SummaryDataStore? externalSummaries,
--  }) {
--    testData?.instance = this;
-+    required this.withFineDependencies,
-+    required SummaryDataStore? externalSummaries,
-+    String? buildSdkKey,
-+  }) {
-+    testData?.instance = this;
-@@ -84,4 +85,10 @@
--    );
--    if (externalSummaries != null) {
--      for (var bundle in externalSummaries.bundles) {
--        elementFactory.addBundle(
-+    );
-+    if (externalSummaries != null) {
-+      final sdkManifests = buildSdkKey == null
-+          ? null
-+          : _readSdkManifests(buildSdkKey);
-+      if (sdkManifests != null) {
-+        elementFactory.libraryManifests.addAll(sdkManifests);
-+      }
-+      for (var bundle in externalSummaries.bundles) {
-+        elementFactory.addBundle(
-@@ -90,8 +97,44 @@
--            resolutionBytes: bundle.resolutionBytes,
--            unitsInformativeBytes: {},
--            libraryManifests: {},
--          ),
--        );
--      }
--    }
--  }
-+            resolutionBytes: bundle.resolutionBytes,
-+            unitsInformativeBytes: {},
-+            libraryManifests: sdkManifests ?? {},
-+          ),
-+        );
-+      }
-+      if (buildSdkKey != null && sdkManifests == null) {
-+        _createElementFactoryTypeProvider();
-+        final uris = [
-+          for (final bundle in externalSummaries.bundles)
-+            for (final library in bundle.libraries) Uri.parse(library.uriStr),
-+        ];
-+        final manifests = LibraryManifestBuilder.forBuildSdk(
-+          elementFactory,
-+          uris,
-+        ).computeManifests(performance: OperationPerformanceImpl('buildSdk'));
-+        elementFactory.libraryManifests.addAll(manifests);
-+        final writer = BinaryWriter();
-+        writer.writeMap(
-+          manifests,
-+          writeKey: writer.writeUri,
-+          writeValue: (manifest) => manifest.write(writer),
-+        );
-+        writer.writeTableTrailer();
-+        byteStore.putGet(buildSdkKey, writer.takeBytes());
-+      }
-+    }
-+  }
-+
-+  // Persist the analyzer's item identities with the exact SDK summary so
-+  // a fresh worker can check bundles produced by an earlier worker.
-+  Map<Uri, LibraryManifestHandle>? _readSdkManifests(String key) {
-+    final bytes = byteStore.get(key);
-+    if (bytes == null) return null;
-+    try {
-+      final reader = BinaryReader(bytes)..initFromTableTrailer();
-+      return reader.readMap(
-+        readKey: reader.readUri,
-+        readValue: () => LibraryManifestHandle.read(reader),
-+      );
-+    } finally {
-+      byteStore.release([key]);
-+    }
-+  }
-@@ -292,5 +335,5 @@
--      Uint8List newLinkedBytes;
+@@ -293,3 +293,3 @@
 -      try {
 -        if (withFineDependencies) {
 -          var requirements = RequirementsManifest();
--          globalResultRequirements = requirements;
-+      Uint8List newLinkedBytes;
 +      try {
 +        if (cycle.checkRequirements) {
 +          var requirements = RequirementsManifest();
-+          globalResultRequirements = requirements;
-@@ -307,16 +350,17 @@
--
+@@ -308,14 +308,15 @@
 -          var newLibraryManifests = <Uri, LibraryManifestHandle>{};
 -          performance.run('computeManifests', (performance) {
 -            var inputManifests = performance.run('inputManifests', (_) {
@@ -169,8 +140,6 @@
 -          });
 -
 -          requirements.addExports(
--            elementFactory: elementFactory,
-+
 +          var newLibraryManifests = <Uri, LibraryManifestHandle>{};
 +          if (cycle.emitManifests) {
 +            performance.run('computeManifests', (performance) {
@@ -186,33 +155,27 @@
 +            });
 +          }
 +          requirements.addExports(
-+            elementFactory: elementFactory,
-@@ -450,5 +494,5 @@
--      // If we don't track fine dependencies, any hit is good enough.
+@@ -451,3 +452,3 @@
 -      // The key already depends on the transitive API signature.
 -      if (!withFineDependencies) {
 -        return _LinkedBundleProbeResult(
--          libraryManifests: entry.libraryManifests,
-+      // If we don't track fine dependencies, any hit is good enough.
 +      // The key already depends on the transitive API signature.
 +      if (!cycle.checkRequirements) {
 +        return _LinkedBundleProbeResult(
-+          libraryManifests: entry.libraryManifests,
 --- a/analyzer/lib/src/dart/analysis/library_graph.dart
 +++ b/analyzer/lib/src/dart/analysis/library_graph.dart
-@@ -22,2 +22,35 @@
+@@ -22,2 +22,36 @@
 -  final bool withFineDependencies;
 -
 +  final bool withFineDependencies;
-+  // A small library can publish item identities only if all of its
-+  // dependencies also publish them. Use ordinary
-+  // transitive keys when that chain breaks, except at large consumers.
++  // Only small groups in the requested package publish item identities.
++  // Large dependencies and other packages keep transitive invalidation.
 +  late final bool emitManifests =
 +      withFineDependencies &&
 +      (requestedPackage == null ||
-+          (libraries.length <= 4 &&
-+              transitivePackages.length <= 8 &&
-+              directDependencies.every((cycle) => cycle.emitManifests)));
++          (requestedPackage == true &&
++              libraries.length <= 4 &&
++              transitivePackages.length <= 8));
 +
 +  // Null outside the isolated build client.
 +  final bool? requestedPackage;
@@ -225,26 +188,28 @@
 +
 +  // The consumer verifies item requirements for fine dependencies and
 +  // binds every other input to its entire transitive API signature.
-+  String _boundarySignature() {
-+    var signature = ApiSignature();
++  late final String _boundarySignature = _computeBoundarySignature();
++
++  String _computeBoundarySignature() {
++    var signature = ApiSignature()..addString(manifestSignature);
 +    for (final dependency in directDependencies) {
 +      signature.addBool(dependency.emitManifests);
 +      signature.addString(
 +        dependency.emitManifests
-+            ? dependency.manifestSignature
++            ? dependency._boundarySignature
 +            : dependency.apiSignature,
 +      );
 +    }
 +    return signature.toHex();
 +  }
 +
-@@ -66,2 +99,3 @@
+@@ -66,2 +100,3 @@
 -    required this.withFineDependencies,
 -    required this.libraries,
 +    required this.withFineDependencies,
 +    this.requestedPackage,
 +    required this.libraries,
-@@ -81,4 +115,12 @@
+@@ -81,4 +116,12 @@
 -  String get linkedKey {
 -    if (withFineDependencies) {
 -      return '$manifestSignature.linked';
@@ -253,27 +218,27 @@
 +    if (checkRequirements) {
 +      if (requestedPackage == null) return '$manifestSignature.linked';
 +      if (!emitManifests) {
-+        return 'build-checked-1.$manifestSignature.$nonTransitiveApiSignature.${_boundarySignature()}.linked';
++        return 'build-checked-2.$_boundarySignature.$nonTransitiveApiSignature.linked';
 +      }
 +      // Separate large cycles' alternating generated-part views. Retain
 +      // the previous manifest for a single library across API edits so
 +      // unchanged declarations can keep their identities.
 +      final view = libraries.length > 1 ? nonTransitiveApiSignature : '';
-+      return 'build-fine-1.$manifestSignature.$view.linked';
++      return 'build-fine-2.$_boundarySignature.$view.linked';
 +    } else {
-@@ -116,2 +158,3 @@
+@@ -116,2 +159,3 @@
 -  final bool withFineDependencies;
 -  final Uint32List saltForElements;
 +  final bool withFineDependencies;
 +  final bool selectiveLinking;
 +  final Uint32List saltForElements;
-@@ -124,2 +167,3 @@
+@@ -124,2 +168,3 @@
 -    required this.saltForElements,
 -    required SourceFactory sourceFactory,
 +    required this.saltForElements,
 +    this.selectiveLinking = false,
 +    required SourceFactory sourceFactory,
-@@ -130,3 +174,6 @@
+@@ -130,3 +175,6 @@
 -  void compute(LibraryFileKind file) {
 -    var libraryWalker = _LibraryWalker(this);
 -    libraryWalker.walk(libraryWalker.getNode(file));
@@ -283,7 +248,7 @@
 +      file.file.uriProperties.packageName,
 +    );
 +    libraryWalker.walk(libraryWalker.getNode(file));
-@@ -177,3 +224,4 @@
+@@ -177,3 +225,4 @@
 -
 -  new(this.computer);
 -
@@ -291,7 +256,7 @@
 +  final String? requestedPackage;
 +  new(this.computer, this.requestedPackage);
 +
-@@ -263,2 +311,8 @@
+@@ -263,2 +312,8 @@
 -      withFineDependencies: computer.withFineDependencies,
 -      libraries: libraries.toFixedList(),
 +      withFineDependencies: computer.withFineDependencies,

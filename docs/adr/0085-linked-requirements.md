@@ -17,10 +17,14 @@ fine dependencies in its file graph and library context for the build client.
 Keep normal resolved-unit and diagnostic invalidation. The build scheduler
 still runs all affected actions and retains its full dependency graph.
 
-The SDK arrives as a summary without file states. Build SDK item manifests
-from its linked libraries and store their identities under a versioned digest
-of the summary bytes. Restore them before adding the SDK bundle on subsequent
-starts. Give fine linked entries their own versioned keys. For multi-library
+Include the SHA-256 digest of the exact SDK summary in the analyzer's
+element salt. This binds every linked entry to the SDK without the cost
+of traversing and serializing every SDK declaration on startup.
+Inherited members and re-exports from whole-library dependencies get a
+lazy identity attached to the element. A new element instance gets a fresh
+identity, which can conservatively trigger extra work after a restart.
+
+Give fine linked entries their own keys. For multi-library
 cycles include the cycle's own API signature so alternating part views can
 coexist. Keep the analyzer's previous-manifest lookup for singleton libraries
 so unchanged items can retain their identities when a sibling changes.
@@ -29,10 +33,9 @@ so unchanged items can retain their identities when a sibling changes.
 
 The analyzer disables this tracking in its standard build client. Coverage
 of requirements is an internal implementation detail. An unrecorded access
-could leave a stale linked library even if every builder ran. The experiment
-also adds SDK manifest work to startup and stores additional bytes. Keep it
-out of the default and reuse profiles. Bump both key versions on incompatible
-format changes.
+could leave a stale linked library even if every builder ran. Keep this
+experiment out of the default and reuse profiles. Bump the linked entry
+key versions on incompatible format changes.
 
 Run `dart --packages=<worker-link-package_config.json> scripts/check_worker_link.dart <sdk.sum>`
 with artifacts from the same watch session. Check an unrelated field, a
@@ -44,10 +47,12 @@ clean generation under the standard worker.
 
 Computing item identities throughout the SDK's clients was expensive even
 when a watch edit could never affect those libraries. Limit identity
-publication to cycles of at most four libraries spanning at most eight
-transitive packages, with every dependency also publishing identities.
-These are experimental cost thresholds. The SDK keeps its summary-backed
-identities.
+publication to cycles in the requested package with at most four libraries
+and eight transitive packages. These are experimental cost thresholds.
+Include each dependency's full transitive API signature if it does not
+publish item identities. For dependencies that publish identities, include
+their manifest key and recursively carry the same boundary information.
+This covers changes behind an unchanged intermediate library.
 
 A cycle of at least 32 libraries in the package requested by the analyzer
 can check requirements against those small dependencies. Its key binds
@@ -59,4 +64,6 @@ package only selects the optimization and cannot broaden cache reuse.
 
 The mixed-cycle probe exercises both paths. It changes a used type in a
 small library and renames a class re-exported from a larger dependency.
+It moves a typedef behind an intermediate library that also re-exports an
+SDK name and verifies that the resolved type changes across that boundary.
 It also checks reuse after an unrelated edit and across driver restarts.

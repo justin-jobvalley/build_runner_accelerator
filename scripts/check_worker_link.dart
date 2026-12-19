@@ -12,7 +12,6 @@ import 'package:analyzer/src/file_system/file_system.dart';
 
 class _Store extends MemoryByteStore {
   int links = 0;
-  int sdkWrites = 0;
   int checkedLinks = 0;
 
   @override
@@ -21,7 +20,6 @@ class _Store extends MemoryByteStore {
       links++;
       if (key.startsWith('build-checked-')) checkedLinks++;
     }
-    if (key.startsWith('build-sdk-')) sdkWrites++;
     return super.putGet(key, bytes);
   }
 }
@@ -80,12 +78,10 @@ Value get result => throw 0;
         await driver.currentSession.getLibraryByUri(entry.toUri().toString())
             as LibraryElementResult;
     final actual = result.element.getters.single.returnType.getDisplayString();
-    if (actual != type ||
-        store.links - before != links ||
-        store.sdkWrites != 1) {
+    if (actual != type || store.links - before != links) {
       throw StateError(
         'Expected $type and $links links after $edit, got '
-        '$actual, ${store.links - before} links, ${store.sdkWrites} SDK writes',
+        '$actual, ${store.links - before} links',
       );
     }
   }
@@ -101,7 +97,11 @@ Value get result => throw 0;
   await check('int', 2, 'typedef Value = int; class Other {}');
   if (mixed) {
     const path = '/coarse.dart';
-    files.getFile(path).writeAsStringSync("import 'c1.dart'; class New {}");
+    files
+        .getFile(path)
+        .writeAsStringSync(
+          "import 'c1.dart'; class New {} typedef Remote = String;",
+        );
     driver.changeFile(path);
     await driver.applyPendingFileChanges();
     await check('int', 2);
@@ -112,5 +112,28 @@ Value get result => throw 0;
     if (!exports.containsKey('New') || exports.containsKey('Old')) {
       throw StateError('Stale export after a coarse dependency changed');
     }
+
+    // Move the coarse type behind the leaf. The consumer must see a
+    // change even though its direct import's source stays identical.
+    entry.writeAsStringSync(
+      entry.readAsStringSync().replaceFirst("export 'coarse.dart';", ''),
+    );
+    driver.changeFile(entry.path);
+    await check('String', 2, """
+import 'coarse.dart';
+export 'dart:async' show Future;
+typedef Value = Remote;
+class Other extends New {}
+""");
+    files
+        .getFile(path)
+        .writeAsStringSync(
+          "import 'c1.dart'; class New {} typedef Remote = double;",
+        );
+    driver.changeFile(path);
+    await driver.applyPendingFileChanges();
+    await check('double', 3);
+    driver = start();
+    await check('double', 0);
   }
 }
