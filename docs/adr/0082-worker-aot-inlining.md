@@ -6,7 +6,9 @@
 
 ## Decision
 
-For new workers, pass
+For ordinary workers, retain
+`--extra-gen-snapshot-options=--inlining_depth_threshold=2`.
+Only for the verified automatic watch configuration, pass
 `--extra-gen-snapshot-options=--inlining_depth_threshold=2,--max_inlined_per_depth=20`
 to `dart compile exe`. For a depth-only comparison, set
 `BUILD_RUNNER_ACCELERATOR_AOT_INLINE_LIMIT=0`. Include the exact option in the
@@ -43,3 +45,9 @@ and cached parts matched after every pair. A limit of 12 lost time in
 execution and 32 saved less compile time in the first two pairs. These
 are application-specific results. Check both phases again on Linux and
 after SDK updates.
+
+Keep depth-only compilation for ordinary workers. In two reversed pairs
+of synchronous cold AOT builds, width 20 saved 800 and 924 ms compiling
+but cost 715 and 133 ms overall. A regular kernel-first build launches
+AOT compilation in the background. Its first build cannot benefit from
+the shorter AOT compile.

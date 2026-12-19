@@ -26,11 +26,15 @@ use std::thread;
 use std::time::Instant;
 
 // Include the exact tuning option in the worker cache key (ADR 0082).
-pub(super) fn aot_inlining_option() -> &'static str {
-    if super::policy::env_flag_disabled("BUILD_RUNNER_ACCELERATOR_AOT_INLINE_LIMIT") {
-        "--extra-gen-snapshot-options=--inlining_depth_threshold=2"
-    } else {
+pub(super) fn aot_inlining_option(config: &Path) -> &'static str {
+    // Use the compiler selection captured by the workspace. A watch can
+    // switch back to the stock compiler after a dependency change.
+    if config.ends_with(crate::compile_isolation::WATCH_CONFIG)
+        && !super::policy::env_flag_disabled("BUILD_RUNNER_ACCELERATOR_AOT_INLINE_LIMIT")
+    {
         "--extra-gen-snapshot-options=--inlining_depth_threshold=2,--max_inlined_per_depth=20"
+    } else {
+        "--extra-gen-snapshot-options=--inlining_depth_threshold=2"
     }
 }
 
@@ -482,7 +486,9 @@ pub(super) fn prepare_worker_aot_with_mode(
             .output()
             .map_err(|error| aot_compile_error(&context.worker_path, error))
     };
-    let mut output = run_compiler(Some(aot_inlining_option()))?;
+    let mut output = run_compiler(Some(aot_inlining_option(
+        workspace.compiler_package_config().0,
+    )))?;
     // The VM flags are internal. Retry only when this SDK rejects the option.
     if !output.status.success()
         && (rejected_inlining_option(&output.stderr) || rejected_inlining_option(&output.stdout))

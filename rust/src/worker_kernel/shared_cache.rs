@@ -330,7 +330,7 @@ pub(super) fn aot_cache_key_with_worker_digest(
         allowed_experiments,
         resolution,
         worker_digest,
-        super::compile::aot_inlining_option(),
+        super::compile::aot_inlining_option(workspace.compiler_package_config().0),
     ))
 }
 

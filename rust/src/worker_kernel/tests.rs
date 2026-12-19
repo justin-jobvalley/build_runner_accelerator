@@ -182,7 +182,7 @@ fn aot_key_tracks_compiler_inputs_but_ignores_manifest_only_changes() {
     let key = || super::aot_cache_key(&workspace, &worker, &root.join("sdk"));
     let lock = root.join("pubspec.lock");
     let missing = key().unwrap();
-    assert!(missing.ends_with(super::compile::aot_inlining_option()));
+    assert!(missing.ends_with("--extra-gen-snapshot-options=--inlining_depth_threshold=2"));
     fs::write(&lock, "").unwrap();
     assert_ne!(missing, key().unwrap());
     fs::write(&lock, "packages:\n  first: 1\n").unwrap();
@@ -1997,7 +1997,7 @@ out=""
 src=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --extra-gen-snapshot-options=--inlining_depth_threshold=2,--max_inlined_per_depth=20|--extra-gen-snapshot-options=--inlining_depth_threshold=2)
+    --extra-gen-snapshot-options=--inlining_depth_threshold=2)
       echo tuned >> compile-attempts
       echo 'Could not find an option named "--extra-gen-snapshot-options".' >&2
       exit 64 ;;
@@ -2401,6 +2401,29 @@ fn targeted_prewarm_command_pipes_stdin_and_passes_inputs_in_order() {
         ]
     );
     assert_eq!(command.get_current_dir(), Some(Path::new("/workspace")));
+}
+
+#[test]
+fn bounded_inlining_only_for_the_automatic_watch_compiler() {
+    use super::compile::aot_inlining_option;
+    let root = Path::new("workspace");
+    let depth_only = "--extra-gen-snapshot-options=--inlining_depth_threshold=2";
+    assert_eq!(
+        aot_inlining_option(&root.join(".dart_tool/package_config.json")),
+        depth_only
+    );
+    assert_eq!(
+        aot_inlining_option(&root.join(crate::compile_isolation::CONFIG)),
+        depth_only
+    );
+    let watch = root.join(crate::compile_isolation::WATCH_CONFIG);
+    let expected = if super::policy::env_flag_disabled("BUILD_RUNNER_ACCELERATOR_AOT_INLINE_LIMIT")
+    {
+        depth_only
+    } else {
+        "--extra-gen-snapshot-options=--inlining_depth_threshold=2,--max_inlined_per_depth=20"
+    };
+    assert_eq!(aot_inlining_option(&watch), expected);
 }
 
 #[test]

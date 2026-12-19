@@ -19,7 +19,8 @@ type Sources = BTreeMap<PathBuf, Vec<u8>>;
 // One watch owns this frontend process. Keep the experiment local to that
 // session and never change the environment inherited by builders.
 static WATCH: AtomicBool = AtomicBool::new(false);
-const WATCH_CONFIG: &str = ".dart_tool/build_runner_accelerator/worker-watch-package_config.json";
+pub(crate) const WATCH_CONFIG: &str =
+    ".dart_tool/build_runner_accelerator/worker-watch-package_config.json";
 // Complete transformed analyzer 14.7.0 and dart_style 3.1.14 trees, including
 // pubspecs and licenses. Revalidate on any change to the original or copy.
 const WATCH_DIGEST: &str = "b3-758466abde38ac52b58feab353d68ca5422801071ecdcf6c9b78d63aa252f6e4";
