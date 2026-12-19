@@ -12,17 +12,18 @@ pub(crate) const ENV: &str = "BUILD_RUNNER_ACCELERATOR_EXPERIMENTAL_COMPILE_ISOL
 pub(crate) const CONFIG: &str =
     ".dart_tool/build_runner_accelerator/compile-isolation-package_config.json";
 const REUSE_CONFIG: &str = ".dart_tool/build_runner_accelerator/worker-reuse-package_config.json";
+const LINK_CONFIG: &str = ".dart_tool/build_runner_accelerator/worker-link-package_config.json";
 type Sources = BTreeMap<PathBuf, Vec<u8>>;
 
 pub(crate) fn enabled() -> bool {
-    matches!(std::env::var(ENV).as_deref(), Ok("1" | "reuse"))
+    matches!(std::env::var(ENV).as_deref(), Ok("1" | "reuse" | "link"))
 }
 
 pub(crate) fn selector() -> &'static str {
-    if std::env::var(ENV).as_deref() == Ok("reuse") {
-        REUSE_CONFIG
-    } else {
-        CONFIG
+    match std::env::var(ENV).as_deref() {
+        Ok("reuse") => REUSE_CONFIG,
+        Ok("link") => LINK_CONFIG,
+        _ => CONFIG,
     }
 }
 
@@ -59,7 +60,9 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
             return Err(error(format!("duplicate package {name}")));
         }
     }
-    let reuse = selector() == REUSE_CONFIG;
+    let link_patch =
+        (selector() == LINK_CONFIG).then_some(crate::dependency_patches::ANALYZER_LINK);
+    let reuse = matches!(selector(), REUSE_CONFIG | LINK_CONFIG);
     let selections: &[_] = if reuse {
         &crate::dependency_patches::WORKER_REUSE
     } else {
@@ -68,6 +71,7 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
     // Bind reuse to the complete incoming resolution and canonical package roots.
     let input = digest_bytes(&serde_json::to_vec(&(
         crate::dependency_patches::isolation_identity(reuse),
+        link_patch.map(|patch| digest_bytes(patch.as_bytes())),
         &incoming,
         &roots,
     ))?);
@@ -111,6 +115,9 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
         for (relative, contents) in package_files {
             files.insert(Path::new(name).join(relative), contents);
         }
+        crate::dependency_patches::apply(&mut files, patch).map_err(error)?;
+    }
+    if let Some(patch) = link_patch {
         crate::dependency_patches::apply(&mut files, patch).map_err(error)?;
     }
     let digests = files
@@ -346,16 +353,22 @@ mod tests {
     fn worker_reuse_isolates_patches_and_rejects_untested_versions() {
         const CHILD: &str = "BRA_REUSE_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
-            assert!(Command::new(std::env::current_exe().unwrap())
+            for (mode, config) in [("reuse", REUSE_CONFIG), ("link", LINK_CONFIG)] {
+                assert!(Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "compile_isolation::tests::worker_reuse_isolates_patches_and_rejects_untested_versions"])
-                .env(CHILD, "1").env(ENV, "reuse").status().unwrap().success());
+                .env(CHILD, config).env(ENV, mode).status().unwrap().success());
+            }
             return;
         }
         let fixture = TempDir::isolation_fixture();
-        let patches = crate::dependency_patches::WORKER_REUSE
+        let mut patches = crate::dependency_patches::WORKER_REUSE
             .iter()
             .map(|package| package.select(""))
             .collect::<Vec<_>>();
+        let expected = std::env::var(CHILD).unwrap();
+        if expected == LINK_CONFIG {
+            patches.push(crate::dependency_patches::ANALYZER_LINK);
+        }
         let originals = crate::dependency_patches::preimages(&patches);
         for (path, data) in &originals {
             let path = fixture.0.join(path);
@@ -364,7 +377,7 @@ mod tests {
         }
         let workspace = Workspace::load(fixture.0.clone()).unwrap();
         let (path, contents) = workspace.compiler_package_config();
-        assert_eq!(path, fixture.0.join(REUSE_CONFIG));
+        assert_eq!(path, fixture.0.join(expected));
         assert_eq!(
             crate::runner_compatibility::package_config(&fixture.0).unwrap(),
             path

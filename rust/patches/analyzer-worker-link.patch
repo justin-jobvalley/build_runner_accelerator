@@ -1,0 +1,156 @@
+--- a/analyzer/lib/src/clients/build_resolvers/build_resolvers.dart
++++ b/analyzer/lib/src/clients/build_resolvers/build_resolvers.dart
+@@ -21,2 +21,3 @@
+-import 'package:analyzer/src/summary2/package_bundle_format.dart';
+-
++import 'package:analyzer/src/summary2/package_bundle_format.dart';
++import 'package:crypto/crypto.dart' show sha256;
++
+@@ -80,3 +81,6 @@
+-    packages: packages,
+-    withFineDependencies: false,
+-    shouldReportInconsistentAnalysisException: false,
++    packages: packages,
++    // Restrict requirement checking to linked bundles. Keep full
++    // invalidation for analysis results, diagnostics and builder actions.
++    withFineDependencies: false,
++    buildSdkKey: 'build-sdk-1.${sha256.convert(sdkSummaryBytes)}',
++    shouldReportInconsistentAnalysisException: false,
+--- a/analyzer/lib/src/dart/analysis/driver.dart
++++ b/analyzer/lib/src/dart/analysis/driver.dart
+@@ -172,2 +172,3 @@
+-  final bool withFineDependencies;
+-
++  final bool withFineDependencies;
++  final String? buildSdkKey;
++
+@@ -324,2 +325,3 @@
+-    required this.withFineDependencies,
+-    this.ownedFiles,
++    required this.withFineDependencies,
++    this.buildSdkKey,
++    this.ownedFiles,
+@@ -423,4 +425,5 @@
+-      externalSummaries: _externalSummaries,
+-      fileSystemState: _fsState,
+-      withFineDependencies: withFineDependencies,
+-    );
++      externalSummaries: _externalSummaries,
++      buildSdkKey: buildSdkKey,
++      fileSystemState: _fsState,
++      withFineDependencies: withFineDependencies || buildSdkKey != null,
++    );
+@@ -1722,3 +1725,3 @@
+-      testData: testView?.fileSystem,
+-      withFineDependencies: withFineDependencies,
+-    );
++      testData: testView?.fileSystem,
++      withFineDependencies: withFineDependencies || buildSdkKey != null,
++    );
+--- a/analyzer/lib/src/fine/library_manifest.dart
++++ b/analyzer/lib/src/fine/library_manifest.dart
+@@ -283,2 +283,9 @@
+-        .toList(growable: false);
+-  }
++        .toList(growable: false);
++  }
++
++  // SDK summaries contain linked declarations without FileState objects.
++  LibraryManifestBuilder.forBuildSdk(this.elementFactory, Iterable<Uri> uris)
++    : inputLibraries = const [],
++      inputManifests = const {} {
++    libraryElements = uris.map(elementFactory.libraryOfUri2).toList();
++  }
+--- a/analyzer/lib/src/dart/analysis/library_context.dart
++++ b/analyzer/lib/src/dart/analysis/library_context.dart
+@@ -69,4 +69,5 @@
+-    required this.withFineDependencies,
+-    required SummaryDataStore? externalSummaries,
+-  }) {
+-    testData?.instance = this;
++    required this.withFineDependencies,
++    required SummaryDataStore? externalSummaries,
++    String? buildSdkKey,
++  }) {
++    testData?.instance = this;
+@@ -84,4 +85,10 @@
+-    );
+-    if (externalSummaries != null) {
+-      for (var bundle in externalSummaries.bundles) {
+-        elementFactory.addBundle(
++    );
++    if (externalSummaries != null) {
++      final sdkManifests = buildSdkKey == null
++          ? null
++          : _readSdkManifests(buildSdkKey);
++      if (sdkManifests != null) {
++        elementFactory.libraryManifests.addAll(sdkManifests);
++      }
++      for (var bundle in externalSummaries.bundles) {
++        elementFactory.addBundle(
+@@ -90,8 +97,44 @@
+-            resolutionBytes: bundle.resolutionBytes,
+-            unitsInformativeBytes: {},
+-            libraryManifests: {},
+-          ),
+-        );
+-      }
+-    }
+-  }
++            resolutionBytes: bundle.resolutionBytes,
++            unitsInformativeBytes: {},
++            libraryManifests: sdkManifests ?? {},
++          ),
++        );
++      }
++      if (buildSdkKey != null && sdkManifests == null) {
++        _createElementFactoryTypeProvider();
++        final uris = [
++          for (final bundle in externalSummaries.bundles)
++            for (final library in bundle.libraries) Uri.parse(library.uriStr),
++        ];
++        final manifests = LibraryManifestBuilder.forBuildSdk(
++          elementFactory,
++          uris,
++        ).computeManifests(performance: OperationPerformanceImpl('buildSdk'));
++        elementFactory.libraryManifests.addAll(manifests);
++        final writer = BinaryWriter();
++        writer.writeMap(
++          manifests,
++          writeKey: writer.writeUri,
++          writeValue: (manifest) => manifest.write(writer),
++        );
++        writer.writeTableTrailer();
++        byteStore.putGet(buildSdkKey, writer.takeBytes());
++      }
++    }
++  }
++
++  // Persist the analyzer's item identities with the exact SDK summary so
++  // a fresh worker can check bundles produced by an earlier worker.
++  Map<Uri, LibraryManifestHandle>? _readSdkManifests(String key) {
++    final bytes = byteStore.get(key);
++    if (bytes == null) return null;
++    try {
++      final reader = BinaryReader(bytes)..initFromTableTrailer();
++      return reader.readMap(
++        readKey: reader.readUri,
++        readValue: () => LibraryManifestHandle.read(reader),
++      );
++    } finally {
++      byteStore.release([key]);
++    }
++  }
+--- a/analyzer/lib/src/dart/analysis/library_graph.dart
++++ b/analyzer/lib/src/dart/analysis/library_graph.dart
+@@ -82,3 +82,7 @@
+-    if (withFineDependencies) {
+-      return '$manifestSignature.linked';
+-    } else {
++    if (withFineDependencies) {
++      // Separate large cycles' alternating generated-part views. Retain
++      // the previous manifest for a single library across API edits so
++      // unchanged declarations can keep their identities.
++      final view = libraries.length > 1 ? nonTransitiveApiSignature : '';
++      return 'build-fine-1.$manifestSignature.$view.linked';
++    } else {

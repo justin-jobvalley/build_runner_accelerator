@@ -67,6 +67,8 @@ pub(crate) const ISOLATION: [PackagePatches; 4] = [
         }],
     },
 ];
+pub(crate) const ANALYZER_LINK: &str = include_str!("../patches/analyzer-worker-link.patch");
+
 pub(crate) const WORKER_REUSE: [PackagePatches; 2] = [
     PackagePatches {
         name: "analyzer",
