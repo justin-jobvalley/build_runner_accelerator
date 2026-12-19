@@ -1,4 +1,4 @@
-//! Opt-in compiler-source isolation. Builder-visible packages remain original.
+//! Private compiler-source isolation. Builder-visible packages remain original.
 use crate::digest::digest_bytes;
 use crate::runner_compatibility::{collect, file_uri, publish};
 use crate::workspace::{canonicalize, resolve_uri};
@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) const ENV: &str = "BUILD_RUNNER_ACCELERATOR_EXPERIMENTAL_COMPILE_ISOLATION";
 pub(crate) const CONFIG: &str =
@@ -15,11 +16,54 @@ const REUSE_CONFIG: &str = ".dart_tool/build_runner_accelerator/worker-reuse-pac
 const LINK_CONFIG: &str = ".dart_tool/build_runner_accelerator/worker-link-package_config.json";
 type Sources = BTreeMap<PathBuf, Vec<u8>>;
 
+// One watch owns this frontend process. Keep the experiment local to that
+// session and never change the environment inherited by builders.
+static WATCH: AtomicBool = AtomicBool::new(false);
+const WATCH_CONFIG: &str = ".dart_tool/build_runner_accelerator/worker-watch-package_config.json";
+// Complete transformed analyzer 14.7.0 and dart_style 3.1.14 trees, including
+// pubspecs and licenses. Revalidate on any change to the original or copy.
+const WATCH_DIGEST: &str = "b3-758466abde38ac52b58feab353d68ca5422801071ecdcf6c9b78d63aa252f6e4";
+
+pub(crate) fn automatic() -> bool {
+    WATCH.load(Ordering::Relaxed)
+}
+
+pub(crate) fn start_watch(options: &crate::cli::Options) {
+    if options.command != "watch"
+        || options.worker.is_some()
+        || options.settings.workspace
+        || options.settings.force_jit
+        || !options.settings.build_filters.is_empty()
+        || crate::metrics::plan_only_enabled()
+        || [
+            ENV,
+            "BUILD_RUNNER_ACCELERATOR_WORKER_KERNEL",
+            "BUILD_RUNNER_ACCELERATOR_WORKER_AOT_PATH",
+            "BUILD_RUNNER_ACCELERATOR_WORKER_AOT",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
+        return;
+    }
+    if let Ok(workspace) = crate::workspace::Workspace::load(options.root.clone())
+        && workspace.scheduling_graph().has_large_cluster()
+    {
+        WATCH.store(true, Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn enabled() -> bool {
+    if automatic() {
+        return true;
+    }
     matches!(std::env::var(ENV).as_deref(), Ok("1" | "reuse" | "link"))
 }
 
 pub(crate) fn selector() -> &'static str {
+    if automatic() {
+        return WATCH_CONFIG;
+    }
     match std::env::var(ENV).as_deref() {
         Ok("reuse") => REUSE_CONFIG,
         Ok("link") => LINK_CONFIG,
@@ -28,6 +72,9 @@ pub(crate) fn selector() -> &'static str {
 }
 
 fn error(message: impl std::fmt::Display) -> io::Error {
+    if automatic() {
+        return io::Error::other(format!("automatic watch isolation: {message}"));
+    }
     io::Error::other(format!(
         "experimental compile isolation: {message}; unset {ENV} to disable"
     ))
@@ -36,7 +83,23 @@ fn error(message: impl std::fmt::Display) -> io::Error {
 /// Called after the legacy resolver backport, before publishing the effective
 /// config. Select the experimental view separately so default and experimental
 /// prewarm processes cannot overwrite each other's compiler configuration.
-pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
+pub(crate) fn prepare(root: &Path, config: Value) -> io::Result<PathBuf> {
+    if !automatic() {
+        return prepare_copy(root, config);
+    }
+    match prepare_copy(root, config) {
+        Ok(path) => Ok(path),
+        Err(reason) => {
+            // Fall back before any builder runs. Never select a stale watch
+            // copy after a resolution change, even if it is still on disk.
+            WATCH.store(false, Ordering::Relaxed);
+            eprintln!("Watch using standard worker: {reason}");
+            crate::runner_compatibility::package_config(root)
+        }
+    }
+}
+
+fn prepare_copy(root: &Path, mut config: Value) -> io::Result<PathBuf> {
     let incoming = serde_json::to_vec(&config)?;
     let packages = config["packages"]
         .as_array_mut()
@@ -60,9 +123,9 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
             return Err(error(format!("duplicate package {name}")));
         }
     }
-    let link_patch =
-        (selector() == LINK_CONFIG).then_some(crate::dependency_patches::ANALYZER_LINK);
-    let reuse = matches!(selector(), REUSE_CONFIG | LINK_CONFIG);
+    let link_patch = matches!(selector(), LINK_CONFIG | WATCH_CONFIG)
+        .then_some(crate::dependency_patches::ANALYZER_LINK);
+    let reuse = matches!(selector(), REUSE_CONFIG | LINK_CONFIG | WATCH_CONFIG);
     let selections: &[_] = if reuse {
         &crate::dependency_patches::WORKER_REUSE
     } else {
@@ -72,6 +135,7 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
     let input = digest_bytes(&serde_json::to_vec(&(
         crate::dependency_patches::isolation_identity(reuse),
         link_patch.map(|patch| digest_bytes(patch.as_bytes())),
+        automatic().then_some(WATCH_DIGEST),
         &incoming,
         &roots,
     ))?);
@@ -107,7 +171,13 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
                 "unsupported {name} {version} for worker reuse"
             )));
         }
-        let patch = package.select(version);
+        // Preserve the default session contract. A builder can mutate a
+        // returned AST, so only explicit experiments share parsed objects.
+        let patch = if automatic() && name == "analyzer" {
+            include_str!("../patches/analyzer-worker-imports.patch")
+        } else {
+            package.select(version)
+        };
         let mut package_files = Sources::new();
         collect(source, Path::new("lib"), &mut package_files)?;
         package_files.insert(PathBuf::from("pubspec.yaml"), spec);
@@ -127,6 +197,9 @@ pub(crate) fn prepare(root: &Path, mut config: Value) -> io::Result<PathBuf> {
     let mut identity = b"experimental-compile-isolation-v1\0".to_vec();
     identity.extend_from_slice(&serde_json::to_vec(&digests)?);
     let identity = digest_bytes(&identity);
+    if automatic() && identity != WATCH_DIGEST {
+        return Err(error("unverified watch compiler sources"));
+    }
     let slot = root
         .join(".dart_tool/build_runner_accelerator/compile-isolation")
         .join(&identity);
@@ -347,6 +420,74 @@ mod tests {
             .find(|p| p["name"] == name)
             .unwrap();
         resolve_uri(Path::new("/"), entry["rootUri"].as_str().unwrap())
+    }
+
+    #[test]
+    fn automatic_watch_respects_overrides_and_ignores_stale_copies() {
+        const CHILD: &str = "BRA_AUTO_WATCH_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in [None, Some("0")] {
+                let mut child = Command::new(std::env::current_exe().unwrap());
+                child.args(["--exact", "compile_isolation::tests::automatic_watch_respects_overrides_and_ignores_stale_copies"])
+                    .env(CHILD,"1").env_remove(ENV)
+                    .env_remove("BUILD_RUNNER_ACCELERATOR_WORKER_AOT")
+                    .env_remove("BUILD_RUNNER_ACCELERATOR_WORKER_KERNEL")
+                    .env_remove("BUILD_RUNNER_ACCELERATOR_WORKER_AOT_PATH")
+                    .env_remove("BUILD_RUNNER_ACCELERATOR_PLAN_ONLY");
+                if let Some(value) = mode {
+                    child.env(ENV, value);
+                }
+                assert!(child.status().unwrap().success());
+            }
+            return;
+        }
+        let fixture = TempDir::isolation_fixture();
+        let root = fixture.path();
+        let watch = crate::cli::Options::parse(
+            [
+                "watch".to_owned(),
+                "--root".to_owned(),
+                root.display().to_string(),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        start_watch(&watch);
+        assert!(!automatic());
+        fs::create_dir_all(root.join("lib")).unwrap();
+        fs::write(root.join("lib/hub.dart"), "export 'f0.dart';").unwrap();
+        for i in 0..127 {
+            fs::write(root.join(format!("lib/f{i}.dart")), "import 'hub.dart';").unwrap();
+        }
+        let mut custom = watch;
+        custom.worker = Some("custom:worker".to_owned());
+        start_watch(&custom);
+        assert!(!automatic());
+        custom.worker = None;
+        start_watch(&custom);
+        assert_eq!(automatic(), std::env::var_os(ENV).is_none());
+        let stale = root.join(WATCH_CONFIG);
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(stale, "obsolete").unwrap();
+        // Compatible version numbers alone cannot authorize different sources.
+        let mut patches = crate::dependency_patches::WORKER_REUSE
+            .iter()
+            .map(|package| package.select(""))
+            .collect::<Vec<_>>();
+        patches.push(crate::dependency_patches::ANALYZER_LINK);
+        for (path, data) in crate::dependency_patches::preimages(&patches) {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        }
+        let workspace = Workspace::load(root.to_path_buf()).unwrap();
+        assert!(!automatic());
+        let original = root.join(".dart_tool/package_config.json");
+        assert_eq!(workspace.compiler_package_config().0, original);
+        assert_eq!(
+            crate::runner_compatibility::package_config(root).unwrap(),
+            original
+        );
     }
 
     #[test]

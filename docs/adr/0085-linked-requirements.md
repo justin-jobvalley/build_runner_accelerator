@@ -1,6 +1,6 @@
 # ADR 0085 — Check recorded requirements before relinking
 
-- Status: Experimental, isolated to the link worker
+- Status: Experimental, extended by [ADR 0086](0086-automatic-watch.md)
 - Extends [ADR 0084](0084-import-indexes.md)
 
 ## Context
@@ -33,8 +33,8 @@ so unchanged items can retain their identities when a sibling changes.
 
 The analyzer disables this tracking in its standard build client. Coverage
 of requirements is an internal implementation detail. An unrecorded access
-could leave a stale linked library even if every builder ran. Keep this
-experiment out of the default and reuse profiles. Bump the linked entry
+could leave a stale linked library even if every builder ran. The automatic watch experiment in ADR 0086 limits this risk to exact compiler inputs.
+Keep ordinary builds and the reuse control separate. Bump the linked entry
 key versions on incompatible format changes.
 
 Run `dart --packages=<worker-link-package_config.json> scripts/check_worker_link.dart <sdk.sum>`

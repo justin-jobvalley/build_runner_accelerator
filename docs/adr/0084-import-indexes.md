@@ -16,7 +16,7 @@ In the private analyzer 14.7.0 copy, share a name index across scopes during
 one synchronous type resolution pass for a cycle of at least 16 libraries.
 Export tables are complete by this point and metadata resolution comes later.
 Restore the previous index in a finally block. Use library identity within
-one element factory. Disable sharing when recording fine dependencies.
+one element factory. The link and automatic profiles restrict sharing during requirement recording to whole-library dependencies (ADR 0086).
 
 Share only unfiltered imports with at least 32 exports in record-enabled
 libraries. Earlier imports use the ordinary eager path. After the first

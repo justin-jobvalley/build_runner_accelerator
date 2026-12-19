@@ -46,6 +46,26 @@
 +      fileSystemState: _fsState,
 +      withFineDependencies: withFineDependencies || buildSdkDigest != null,
 +    );
+@@ -988,2 +992,17 @@
+-    var units = <ParsedUnitResult>[];
+-    for (var unitFile in kind.files) {
++    var units = <ParsedUnitResult>[];
++    var files = kind.files;
++    if (buildSdkDigest != null && files.length >= 4 && !hasPendingFileChanges) {
++      // Capture the same files now. Fragment lookups usually parse just one
++      // part, while iterating all units still yields fresh independent ASTs.
++      for (var unitFile in files) {
++        if (!_isAbsolutePath(unitFile.path)) return UnspecifiedInvalidResult();
++        units.add(
++          _DeferredParsedUnit(
++            session: currentSession,
++            fileState: _fsState.getFileForPath(unitFile.path),
++          ),
++        );
++      }
++      return ParsedLibraryResultImpl(session: currentSession, units: units);
++    }
++    for (var unitFile in files) {
 @@ -1722,3 +1726,4 @@
 -      testData: testView?.fileSystem,
 -      withFineDependencies: withFineDependencies,
@@ -66,6 +86,42 @@
 +    buffer.addLanguageVersion(sdkLanguageVersion);
 +    if (buildSdkDigest != null) buffer.addString(buildSdkDigest);
 +    _addDeclaredVariablesToSignature(buffer, declaredVariables);
+@@ -3360,1 +3364,34 @@
+-class _ResolveForCompletionRequest {
++// FileResultImpl captures text and line information at request time.
++// parseCode uses that text with the original file's immutable language
++// version and features. Never read fileState.content on later access.
++class _DeferredParsedUnit extends FileResultImpl implements ParsedUnitResult {
++  new({required super.session, required super.fileState});
++
++  late final _parsed = _parse();
++
++  @override
++  CompilationUnit get unit => _parsed.$1;
++
++  @override
++  List<Diagnostic> get diagnostics => _parsed.$2;
++
++  @override
++  List<Diagnostic> get errors => diagnostics;
++
++  (CompilationUnit, List<Diagnostic>) _parse() {
++    var listener = RecordingDiagnosticListener();
++    try {
++      var unit = fileState.parseCode(
++        code: content,
++        diagnosticListener: listener,
++        performance: OperationPerformanceImpl('<root>'),
++        scanComments: true,
++      );
++      return (unit, listener.diagnostics);
++    } catch (exception, stackTrace) {
++      throw CaughtExceptionWithFiles(exception, stackTrace, {path: content});
++    }
++  }
++}
++
++class _ResolveForCompletionRequest {
 --- a/analyzer/lib/src/fine/library_manifest.dart
 +++ b/analyzer/lib/src/fine/library_manifest.dart
 @@ -261,2 +261,13 @@
@@ -299,3 +355,16 @@
 +    required this.withFineDependencies,
 +    this.selectiveLinking = false,
 +  }) : _analysisOptionsMap = analysisOptionsMap {
+--- a/analyzer/lib/src/summary2/link.dart
++++ b/analyzer/lib/src/summary2/link.dart
+@@ -251,1 +251,1 @@
+-    if (builders.length >= 16 && globalResultRequirements == null) {
++    if (builders.length >= 16) {
+--- a/analyzer/lib/src/dart/element/scope.dart
++++ b/analyzer/lib/src/dart/element/scope.dart
+@@ -727,1 +727,4 @@
+-            shared != null &&
++            shared != null &&
++            // Share only whole-library imports during requirement recording.
++            (globalResultRequirements == null ||
++                importedLibrary.manifest == null) &&

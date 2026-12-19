@@ -735,7 +735,10 @@ pub(crate) fn cold_watch_prewarm(
     start_targeted_analysis_prewarm(
         &workspace.root,
         options.dart_binary.as_deref().unwrap_or("dart"),
-        || workspace.scheduling_graph().has_large_cluster(),
+        || {
+            !crate::compile_isolation::automatic()
+                && workspace.scheduling_graph().has_large_cluster()
+        },
         || workspace.scheduling_graph().prewarm_inputs(),
     )
 }

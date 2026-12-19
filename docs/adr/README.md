@@ -97,6 +97,7 @@ Benchmarks and mechanical refactors do not need one.
 | [0083](0083-worker-reuse.md) | Experimental reuse inside a worker |
 | [0084](0084-import-indexes.md) | Share imported names during type resolution |
 | [0085](0085-linked-requirements.md) | Check recorded requirements before relinking |
+| [0086](0086-automatic-watch.md) | Automatic watch experiment in the performance fork |
 
 The worker wire contract is in [protocol v1](../../protocol/v1.md). Release
 artifacts and launcher behavior are in

@@ -165,6 +165,7 @@ fn added_event_paths(event: &Event) -> Vec<PathBuf> {
 }
 
 pub(crate) fn run(options: &Options) -> io::Result<()> {
+    crate::compile_isolation::start_watch(options);
     let mut pool = None;
     let mut pool_signature = None;
     let mut pool_shape = None;
@@ -350,7 +351,14 @@ fn run_watch_build_inner(
         started: crate::metrics::summary_enabled().then(Instant::now),
         success: false,
     };
+    let was_automatic = crate::compile_isolation::automatic();
     let workspace = Workspace::load(options.root.clone())?;
+    if was_automatic && !crate::compile_isolation::automatic() {
+        // A compiler source or package resolution changed. Do not retain
+        // a prepared manifest or worker from the old compiler selection.
+        watch_state.configuration_stale = true;
+        pool.take();
+    }
     // Subscribe to new dependency paths before reading their build configuration.
     // Edits during preparation then remain queued for the next watch cycle.
     if let Some(events) = &mut watch_state.events
@@ -366,7 +374,11 @@ fn run_watch_build_inner(
     let session_start = watch_state.cached_configuration.is_none();
     let _linker = if session_start {
         let linker = crate::worker_kernel::cold_watch_prewarm(options, &workspace);
-        crate::worker_kernel::set_watch_policy(linker.is_some());
+        let automatic = crate::compile_isolation::automatic();
+        if automatic {
+            eprintln!("Watch using isolated analyzer with checked imports");
+        }
+        crate::worker_kernel::set_watch_policy(automatic || linker.is_some());
         linker
     } else {
         None

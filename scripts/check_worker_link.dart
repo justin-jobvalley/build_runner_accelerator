@@ -28,6 +28,7 @@ Future<void> main(List<String> args) async {
   final sdk = File(args.single).readAsBytesSync();
   await checkLinks(sdk, mixed: false);
   await checkLinks(sdk, mixed: true);
+  await checkParts(sdk);
 }
 
 Future<void> checkLinks(Uint8List sdk, {required bool mixed}) async {
@@ -135,5 +136,55 @@ class Other extends New {}
     await check('double', 3);
     driver = start();
     await check('double', 0);
+  }
+}
+
+// A result may outlive its analysis session. Reading a part for the first
+// time after a driver refresh must still parse the original file contents.
+Future<void> checkParts(Uint8List sdk) async {
+  final files = MemoryResourceProvider();
+  final entry = files.newFile('/model.dart', """
+part 'a.dart';
+part 'b.dart';
+part 'c.dart';
+""");
+  final part = files.newFile('/a.dart', "part of 'model.dart'; class Old {}");
+  files.newFile('/b.dart', "part of 'model.dart'; class Second {}");
+  files.newFile('/c.dart', "part of 'model.dart'; class Broken {");
+  final driver = createAnalysisDriver(
+    resourceProvider: files,
+    sdkSummaryBytes: sdk,
+    analysisOptions: AnalysisOptionsBuilder().build(),
+    uriResolvers: [ResourceUriResolver(files)],
+    packages: Packages({}),
+    byteStore: _Store(),
+  );
+  Future<ParsedLibraryResult> parse() async {
+    final session = driver.currentSession;
+    final library =
+        await session.getLibraryByUri(entry.toUri().toString())
+            as LibraryElementResult;
+    return session.getParsedLibraryByElement(library.element)
+        as ParsedLibraryResult;
+  }
+
+  final first = await parse();
+  final second = await parse();
+  ParsedUnitResult unit(ParsedLibraryResult library, String path) =>
+      library.units.singleWhere((unit) => unit.path == path);
+  final before = unit(first, part.path);
+  final sibling = unit(second, part.path);
+  part.writeAsStringSync("part of 'model.dart'; class New {}");
+  driver.changeFile(part.path);
+  await driver.applyPendingFileChanges();
+  final fresh = unit(await parse(), part.path);
+  final broken = unit(first, '/c.dart');
+  if (identical(before.unit, sibling.unit) ||
+      !identical(before.unit, before.unit) ||
+      !before.unit.toSource().contains('class Old') ||
+      !fresh.unit.toSource().contains('class New') ||
+      broken.diagnostics.isEmpty ||
+      !identical(broken.diagnostics, broken.diagnostics)) {
+    throw StateError('Part snapshot, AST ownership or diagnostics changed');
   }
 }

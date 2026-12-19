@@ -74,7 +74,10 @@ pub(crate) const WORKER_REUSE: [PackagePatches; 2] = [
         name: "analyzer",
         variants: &[PatchVariant {
             versions: &["14.7.0"],
-            patch: include_str!("../patches/analyzer-worker-reuse.patch"),
+            patch: concat!(
+                include_str!("../patches/analyzer-worker-reuse.patch"),
+                include_str!("../patches/analyzer-worker-imports.patch"),
+            ),
         }],
     },
     PackagePatches {
@@ -309,7 +312,8 @@ pub(crate) fn preimages(patches: &[&str]) -> Sources {
                 line += hunk.before.lines().count();
                 text.push_str(&hunk.before);
             }
-            files.insert(edit.path, text.into_bytes());
+            // Later patches can consume lines created by an earlier patch.
+            files.entry(edit.path).or_insert_with(|| text.into_bytes());
         }
     }
     files
