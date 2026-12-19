@@ -182,7 +182,7 @@ fn aot_key_tracks_compiler_inputs_but_ignores_manifest_only_changes() {
     let key = || super::aot_cache_key(&workspace, &worker, &root.join("sdk"));
     let lock = root.join("pubspec.lock");
     let missing = key().unwrap();
-    assert!(missing.ends_with(super::compile::AOT_INLINING));
+    assert!(missing.ends_with(super::compile::aot_inlining_option()));
     fs::write(&lock, "").unwrap();
     assert_ne!(missing, key().unwrap());
     fs::write(&lock, "packages:\n  first: 1\n").unwrap();
@@ -1997,7 +1997,7 @@ out=""
 src=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --extra-gen-snapshot-options=--inlining_depth_threshold=2)
+    --extra-gen-snapshot-options=--inlining_depth_threshold=2,--max_inlined_per_depth=20|--extra-gen-snapshot-options=--inlining_depth_threshold=2)
       echo tuned >> compile-attempts
       echo 'Could not find an option named "--extra-gen-snapshot-options".' >&2
       exit 64 ;;
@@ -2408,6 +2408,9 @@ fn retry_only_unsupported_worker_inlining_flags() {
     use super::compile::rejected_inlining_option;
     assert!(rejected_inlining_option(
         b"Setting VM flags failed: Unrecognized flags: inlining_depth_threshold\nError: AOT compilation failed"
+    ));
+    assert!(rejected_inlining_option(
+        b"Setting VM flags failed: Unrecognized flags: max_inlined_per_depth"
     ));
     assert!(rejected_inlining_option(
         br#"Could not find an option named "--extra-gen-snapshot-options"."#

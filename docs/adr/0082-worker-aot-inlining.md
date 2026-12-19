@@ -6,12 +6,14 @@
 
 ## Decision
 
-Pass `--extra-gen-snapshot-options=--inlining_depth_threshold=2` to
-`dart compile exe` for newly compiled workers. Include the option in the
+For new workers, pass
+`--extra-gen-snapshot-options=--inlining_depth_threshold=2,--max_inlined_per_depth=20`
+to `dart compile exe`. For a depth-only comparison, set
+`BUILD_RUNNER_ACCELERATOR_AOT_INLINE_LIMIT=0`. Include the exact option in the
 AOT cache key so old local and shared executables are revalidated under
 the new policy. The kernel, manifest and explicit worker paths are unchanged.
 
-The VM option is internal. If the CLI or VM rejects the option, discard
+Both VM flags are internal. If the CLI or VM rejects either flag, discard
 partial outputs and retry once with the SDK default. Other compiler errors
 propagate normally. The cache key identifies the policy, including its
 fallback for that SDK.
@@ -28,3 +30,16 @@ with a warm catalog and analyzer. They do not predict clean checkout time.
 On macOS with Dart 3.14.3, the same comparison averaged 13.27 s at default
 and 12.37 s at depth two. Both first edits averaged about 0.94 s. Verify
 the output tree, cached parts, edit and reversal separately from timings.
+
+## Width at depth two
+
+Three paired cold watches on macOS with Dart 3.14.3 used empty caches,
+alternating order and three different first model edits. Limiting inlining
+to 20 per depth cut worker compilation by 738, 730 and 764 ms. Execution
+gave some of this back. Time to watch readiness fell by 1187, 219 and
+327 ms, respectively. The 18 edits and reversals per configuration went
+from a median of 599 to 612 ms and a maximum of 719 to 747 ms. Outputs
+and cached parts matched after every pair. A limit of 12 lost time in
+execution and 32 saved less compile time in the first two pairs. These
+are application-specific results. Check both phases again on Linux and
+after SDK updates.

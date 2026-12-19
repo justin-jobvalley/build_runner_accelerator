@@ -26,11 +26,18 @@ use std::thread;
 use std::time::Instant;
 
 // Include the exact tuning option in the worker cache key (ADR 0082).
-pub(super) const AOT_INLINING: &str = "--extra-gen-snapshot-options=--inlining_depth_threshold=2";
+pub(super) fn aot_inlining_option() -> &'static str {
+    if super::policy::env_flag_disabled("BUILD_RUNNER_ACCELERATOR_AOT_INLINE_LIMIT") {
+        "--extra-gen-snapshot-options=--inlining_depth_threshold=2"
+    } else {
+        "--extra-gen-snapshot-options=--inlining_depth_threshold=2,--max_inlined_per_depth=20"
+    }
+}
 
 pub(super) fn rejected_inlining_option(diagnostics: &[u8]) -> bool {
     String::from_utf8_lossy(diagnostics).lines().any(|line| {
         line.contains("Unrecognized flags: inlining_depth_threshold")
+            || line.contains("Unrecognized flags: max_inlined_per_depth")
             || line.contains("Could not find an option named \"--extra-gen-snapshot-options\"")
     })
 }
@@ -475,8 +482,8 @@ pub(super) fn prepare_worker_aot_with_mode(
             .output()
             .map_err(|error| aot_compile_error(&context.worker_path, error))
     };
-    let mut output = run_compiler(Some(AOT_INLINING))?;
-    // The VM flag is internal. Retry only when this SDK rejects the option.
+    let mut output = run_compiler(Some(aot_inlining_option()))?;
+    // The VM flags are internal. Retry only when this SDK rejects the option.
     if !output.status.success()
         && (rejected_inlining_option(&output.stderr) || rejected_inlining_option(&output.stdout))
     {
