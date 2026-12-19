@@ -16,6 +16,7 @@ import 'manifest/trigger_worker.dart' show writeManifestTriggers;
 import 'protocol.dart';
 import 'resolver_host.dart' show ResolverInitializationProfile;
 import 'resolver_metrics.dart' show emitWorkerSummaryMetrics;
+import 'sdk_summary_lock.dart' show sharedSdkSummaryPath;
 import 'worker_action_runner.dart';
 import 'worker_factory_probe.dart';
 import 'worker_runtime.dart';
@@ -31,6 +32,10 @@ Future<void> runWorker({
   Map<String, PostProcessBuilderFactory> postProcessCatalog =
       const <String, PostProcessBuilderFactory>{},
 }) async {
+  if (arguments.length == 1 && arguments.single == '--warm-sdk-summary') {
+    await sharedSdkSummaryPath(packages: await _loadPackageConfig());
+    return;
+  }
   if ((arguments.length >= 3 && arguments.length <= 5) &&
       arguments.first == '--manifest-triggers') {
     await writeManifestTriggers(
@@ -48,7 +53,7 @@ Future<void> runWorker({
   if (arguments.isNotEmpty) {
     if (arguments.length != 3 || arguments.first != '--factory-probe') {
       stderr.writeln(
-        'usage: worker [--factory-probe <requests> <result> | '
+        'usage: worker [--warm-sdk-summary | --factory-probe <requests> <result> | '
         '--manifest-triggers <root> <result> [config-json] [workspace-json]]',
       );
       exitCode = 64;

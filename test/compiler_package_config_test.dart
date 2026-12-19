@@ -3,6 +3,32 @@ import 'package:build_runner_accelerator/src/compiler_package_config.dart';
 import 'package:test/test.dart';
 
 void main() {
+  for (final mode in ['reuse', 'link', 'watch']) {
+    test('worker-$mode uses the Pub namespace for SDK summary inputs', () {
+      final root = Directory.systemTemp.createTempSync('worker config ü # ');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final state = Directory(
+        '${root.path}/.dart_tool/build_runner_accelerator',
+      )..createSync(recursive: true);
+      final original = File('${root.path}/.dart_tool/package_config.json')
+        ..writeAsStringSync('{}');
+      final copy = File('${state.path}/worker-$mode-package_config.json');
+      expect(hasCompilerPackageConfig(root.path), isFalse);
+      copy.writeAsStringSync('{}');
+      expect(hasCompilerPackageConfig(root.path), isTrue);
+      expect(
+        pubPackageConfigFile(root.path).absolute.uri,
+        original.absolute.uri,
+      );
+      expect(
+        compilerPackageConfigPath(root.path, experimentalIsolation: false),
+        original.path,
+      );
+      copy.deleteSync();
+      expect(hasCompilerPackageConfig(root.path), isFalse);
+    });
+  }
+
   test('default and experimental compiler selectors remain independent', () {
     final root = Directory.systemTemp.createTempSync('compiler config ü # ');
     addTearDown(() => root.deleteSync(recursive: true));

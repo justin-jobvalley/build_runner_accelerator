@@ -434,12 +434,62 @@ where
             };
             // Invocation-local handoff: the generator also checks exact source.
             let temporary = readiness.with_extension("tmp");
-            if fs::write(&temporary, message.to_string()).is_ok() {
-                let _ = replace_file(&temporary, &readiness);
+            if fs::write(&temporary, message.to_string()).is_ok()
+                && replace_file(&temporary, &readiness).is_ok()
+                && message["kind"] == "aot"
+                && let Ok(artifact) = &result
+                && crate::compile_isolation::automatic()
+                && !env_flag_disabled("BUILD_RUNNER_ACCELERATOR_SDK_SUMMARY_PREWARM")
+            {
+                // Small runners skip the JIT shard during compilation. The
+                // generator can now validate triggers and probe factories in
+                // parallel with the same SDK generator the worker would use.
+                if let Err(error) = warm_watch_summary(&workspace.root, &artifact.path) {
+                    eprintln!("Watch SDK summary prewarm skipped ({error})");
+                }
             }
         }
         result
     })
+}
+
+// The manifest joins this thread. Bound speculative work and reap the
+// child before normal workers start. They always validate the summary again.
+fn warm_watch_summary(root: &Path, worker: &Path) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    if root.join(".dart_tool/build_resolvers/sdk.sum").exists() {
+        return Ok(());
+    }
+    let mut child = Command::new(worker)
+        .arg("--warm-sdk-summary")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                eprintln!(
+                    "Watch SDK summary prewarm: success={} elapsed_ms={}",
+                    status.success(),
+                    started.elapsed().as_millis()
+                );
+                return Ok(());
+            }
+            Ok(None) if started.elapsed() < Duration::from_secs(8) => {
+                thread::sleep(Duration::from_millis(5))
+            }
+            _ => {
+                let _ = child.kill();
+                child.wait()?;
+                return Err(io::Error::other(
+                    "summary helper timed out or failed to exit",
+                ));
+            }
+        }
+    }
 }
 
 fn catch_worker_compile_panic<T, F>(compile: F) -> io::Result<T>

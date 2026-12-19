@@ -2417,3 +2417,25 @@ fn retry_only_unsupported_worker_inlining_flags() {
     ));
     assert!(!rejected_inlining_option(b"Error: AOT compilation failed"));
 }
+
+#[test]
+#[cfg(unix)]
+fn watch_summary_uses_the_compiled_worker_only_on_a_cold_workspace() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("watch-summary-{}", std::process::id()));
+    let dir = root.join(".dart_tool/build_resolvers");
+    fs::create_dir_all(&dir).unwrap();
+    let worker = root.join("test worker");
+    fs::write(&worker, "#!/bin/sh\necho \"$@\" > args\n").unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o755)).unwrap();
+    super::warm_watch_summary(&root, &worker).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("args")).unwrap(),
+        "--warm-sdk-summary\n"
+    );
+    fs::remove_file(&worker).unwrap();
+    assert!(super::warm_watch_summary(&root, &worker).is_err());
+    fs::write(dir.join("sdk.sum"), "warm").unwrap();
+    super::warm_watch_summary(&root, &worker).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+}

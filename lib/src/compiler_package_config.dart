@@ -28,7 +28,9 @@ File pubPackageConfigFile(String root) {
 bool hasCompilerPackageConfig(String root) =>
     _config(root, 'runner-package_config.json').existsSync() ||
     _config(root, 'compile-isolation-package_config.json').existsSync() ||
-    _config(root, 'worker-reuse-package_config.json').existsSync();
+    _config(root, 'worker-reuse-package_config.json').existsSync() ||
+    _config(root, 'worker-link-package_config.json').existsSync() ||
+    _config(root, 'worker-watch-package_config.json').existsSync();
 
 /// Keep default and experimental compiler selection independent.
 String compilerPackageConfigPath(String root, {bool? experimentalIsolation}) {

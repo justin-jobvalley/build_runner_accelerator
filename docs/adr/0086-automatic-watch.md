@@ -24,8 +24,21 @@ the strict errors of explicitly requested experiments.
 
 Compile the long-lived AOT worker at startup. Skip the automatic parallel
 JIT linker, which competes with the compiler and builds a second analysis
-context. Keep the existing SDK summary preparation. A large watch may
-therefore wait longer than a JIT start for its initial worker.
+context. A large watch may wait longer than a JIT start for its initial
+worker.
+
+Use the original Pub resolution for the SDK summary in both prewarm and
+worker processes. The link and watch compiler copies have different paths
+and would cause the stock generator to reject a freshly written summary.
+
+Small runners skip the JIT summary shard during compilation. When the
+automatic watch worker publishes its AOT readiness marker and the summary
+is still absent, launch that executable once in summary-only mode. Trigger
+validation and factory probing can proceed concurrently. Join the helper
+before starting the pool, with an eight-second bound. The ordinary worker
+always revalidates the result under the same lock, including after a failed
+or interrupted helper. Setting `BUILD_RUNNER_ACCELERATOR_SDK_SUMMARY_PREWARM=0`
+disables both prewarm paths.
 
 The link and automatic workers share large import indexes for dependencies
 bound by full library signatures. Record every name lookup, including
