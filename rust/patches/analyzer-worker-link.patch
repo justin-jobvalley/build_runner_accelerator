@@ -40,11 +40,12 @@
 +      fileSystemState: _fsState,
 +      withFineDependencies: withFineDependencies || buildSdkKey != null,
 +    );
-@@ -1722,3 +1725,3 @@
+@@ -1722,3 +1725,4 @@
 -      testData: testView?.fileSystem,
 -      withFineDependencies: withFineDependencies,
 -    );
 +      testData: testView?.fileSystem,
++      selectiveLinking: buildSdkKey != null,
 +      withFineDependencies: withFineDependencies || buildSdkKey != null,
 +    );
 --- a/analyzer/lib/src/fine/library_manifest.dart
@@ -141,16 +142,195 @@
 +      byteStore.release([key]);
 +    }
 +  }
+@@ -292,5 +335,5 @@
+-      Uint8List newLinkedBytes;
+-      try {
+-        if (withFineDependencies) {
+-          var requirements = RequirementsManifest();
+-          globalResultRequirements = requirements;
++      Uint8List newLinkedBytes;
++      try {
++        if (cycle.checkRequirements) {
++          var requirements = RequirementsManifest();
++          globalResultRequirements = requirements;
+@@ -307,16 +350,17 @@
+-
+-          var newLibraryManifests = <Uri, LibraryManifestHandle>{};
+-          performance.run('computeManifests', (performance) {
+-            var inputManifests = performance.run('inputManifests', (_) {
+-              return probe.libraryManifests.mapValue((h) => h.instance);
+-            });
+-            newLibraryManifests = LibraryManifestBuilder(
+-              elementFactory: elementFactory,
+-              inputLibraries: cycle.libraries,
+-              inputManifests: inputManifests,
+-            ).computeManifests(performance: performance);
+-            elementFactory.libraryManifests.addAll(newLibraryManifests);
+-          });
+-
+-          requirements.addExports(
+-            elementFactory: elementFactory,
++
++          var newLibraryManifests = <Uri, LibraryManifestHandle>{};
++          if (cycle.emitManifests) {
++            performance.run('computeManifests', (performance) {
++              var inputManifests = performance.run('inputManifests', (_) {
++                return probe.libraryManifests.mapValue((h) => h.instance);
++              });
++              newLibraryManifests = LibraryManifestBuilder(
++                elementFactory: elementFactory,
++                inputLibraries: cycle.libraries,
++                inputManifests: inputManifests,
++              ).computeManifests(performance: performance);
++              elementFactory.libraryManifests.addAll(newLibraryManifests);
++            });
++          }
++          requirements.addExports(
++            elementFactory: elementFactory,
+@@ -450,5 +494,5 @@
+-      // If we don't track fine dependencies, any hit is good enough.
+-      // The key already depends on the transitive API signature.
+-      if (!withFineDependencies) {
+-        return _LinkedBundleProbeResult(
+-          libraryManifests: entry.libraryManifests,
++      // If we don't track fine dependencies, any hit is good enough.
++      // The key already depends on the transitive API signature.
++      if (!cycle.checkRequirements) {
++        return _LinkedBundleProbeResult(
++          libraryManifests: entry.libraryManifests,
 --- a/analyzer/lib/src/dart/analysis/library_graph.dart
 +++ b/analyzer/lib/src/dart/analysis/library_graph.dart
-@@ -82,3 +82,7 @@
+@@ -22,2 +22,35 @@
+-  final bool withFineDependencies;
+-
++  final bool withFineDependencies;
++  // A small library can publish item identities only if all of its
++  // dependencies also publish them. Use ordinary
++  // transitive keys when that chain breaks, except at large consumers.
++  late final bool emitManifests =
++      withFineDependencies &&
++      (requestedPackage == null ||
++          (libraries.length <= 4 &&
++              transitivePackages.length <= 8 &&
++              directDependencies.every((cycle) => cycle.emitManifests)));
++
++  // Null outside the isolated build client.
++  final bool? requestedPackage;
++  late final bool checkRequirements =
++      emitManifests ||
++      withFineDependencies &&
++          requestedPackage == true &&
++          libraries.length >= 32 &&
++          directDependencies.any((cycle) => cycle.emitManifests);
++
++  // The consumer verifies item requirements for fine dependencies and
++  // binds every other input to its entire transitive API signature.
++  String _boundarySignature() {
++    var signature = ApiSignature();
++    for (final dependency in directDependencies) {
++      signature.addBool(dependency.emitManifests);
++      signature.addString(
++        dependency.emitManifests
++            ? dependency.manifestSignature
++            : dependency.apiSignature,
++      );
++    }
++    return signature.toHex();
++  }
++
+@@ -66,2 +99,3 @@
+-    required this.withFineDependencies,
+-    required this.libraries,
++    required this.withFineDependencies,
++    this.requestedPackage,
++    required this.libraries,
+@@ -81,4 +115,12 @@
+-  String get linkedKey {
 -    if (withFineDependencies) {
 -      return '$manifestSignature.linked';
 -    } else {
-+    if (withFineDependencies) {
++  String get linkedKey {
++    if (checkRequirements) {
++      if (requestedPackage == null) return '$manifestSignature.linked';
++      if (!emitManifests) {
++        return 'build-checked-1.$manifestSignature.$nonTransitiveApiSignature.${_boundarySignature()}.linked';
++      }
 +      // Separate large cycles' alternating generated-part views. Retain
 +      // the previous manifest for a single library across API edits so
 +      // unchanged declarations can keep their identities.
 +      final view = libraries.length > 1 ? nonTransitiveApiSignature : '';
 +      return 'build-fine-1.$manifestSignature.$view.linked';
 +    } else {
+@@ -116,2 +158,3 @@
+-  final bool withFineDependencies;
+-  final Uint32List saltForElements;
++  final bool withFineDependencies;
++  final bool selectiveLinking;
++  final Uint32List saltForElements;
+@@ -124,2 +167,3 @@
+-    required this.saltForElements,
+-    required SourceFactory sourceFactory,
++    required this.saltForElements,
++    this.selectiveLinking = false,
++    required SourceFactory sourceFactory,
+@@ -130,3 +174,6 @@
+-  void compute(LibraryFileKind file) {
+-    var libraryWalker = _LibraryWalker(this);
+-    libraryWalker.walk(libraryWalker.getNode(file));
++  void compute(LibraryFileKind file) {
++    var libraryWalker = _LibraryWalker(
++      this,
++      file.file.uriProperties.packageName,
++    );
++    libraryWalker.walk(libraryWalker.getNode(file));
+@@ -177,3 +224,4 @@
+-
+-  new(this.computer);
+-
++
++  final String? requestedPackage;
++  new(this.computer, this.requestedPackage);
++
+@@ -263,2 +311,8 @@
+-      withFineDependencies: computer.withFineDependencies,
+-      libraries: libraries.toFixedList(),
++      withFineDependencies: computer.withFineDependencies,
++      requestedPackage: !computer.selectiveLinking
++          ? null
++          : libraries.any(
++              (library) =>
++                  library.file.uriProperties.packageName == requestedPackage,
++            ),
++      libraries: libraries.toFixedList(),
+--- a/analyzer/lib/src/fine/requirements.dart
++++ b/analyzer/lib/src/fine/requirements.dart
+@@ -498,4 +498,5 @@
+-
+-        // SAFETY: every library has the manifest.
+-        var manifest = exportedLibrary.manifest!.ids!;
+-
++
++        // Whole-bundle dependencies are covered by the cycle key.
++        var manifest = exportedLibrary.manifest?.ids;
++        if (manifest == null) continue;
++
+--- a/analyzer/lib/src/dart/analysis/file_state.dart
++++ b/analyzer/lib/src/dart/analysis/file_state.dart
+@@ -1237,2 +1237,3 @@
+-  final bool withFineDependencies;
+-  final Uint32List _saltForUnlinked;
++  final bool withFineDependencies;
++  final bool selectiveLinking;
++  final Uint32List _saltForUnlinked;
+@@ -1253,2 +1254,3 @@
+-    withFineDependencies: withFineDependencies,
+-    saltForElements: _saltForElements,
++    withFineDependencies: withFineDependencies,
++    selectiveLinking: selectiveLinking,
++    saltForElements: _saltForElements,
+@@ -1338,2 +1340,3 @@
+-    required this.withFineDependencies,
+-  }) : _analysisOptionsMap = analysisOptionsMap {
++    required this.withFineDependencies,
++    this.selectiveLinking = false,
++  }) : _analysisOptionsMap = analysisOptionsMap {

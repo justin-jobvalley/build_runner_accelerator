@@ -13,10 +13,14 @@ import 'package:analyzer/src/file_system/file_system.dart';
 class _Store extends MemoryByteStore {
   int links = 0;
   int sdkWrites = 0;
+  int checkedLinks = 0;
 
   @override
   Uint8List putGet(String key, Uint8List bytes) {
-    if (key.endsWith('.linked')) links++;
+    if (key.endsWith('.linked')) {
+      links++;
+      if (key.startsWith('build-checked-')) checkedLinks++;
+    }
     if (key.startsWith('build-sdk-')) sdkWrites++;
     return super.putGet(key, bytes);
   }
@@ -24,18 +28,37 @@ class _Store extends MemoryByteStore {
 
 Future<void> main(List<String> args) async {
   final sdk = File(args.single).readAsBytesSync();
+  await checkLinks(sdk, mixed: false);
+  await checkLinks(sdk, mixed: true);
+}
+
+Future<void> checkLinks(Uint8List sdk, {required bool mixed}) async {
   final store = _Store();
   final files = MemoryResourceProvider();
   final leaf = files.newFile(
     '/leaf.dart',
     'typedef Value = int; class Other {}',
   );
+  // The larger consumer reads a fine-grained leaf and re-exports a
+  // five-library group that must invalidate via its transitive API key.
+  final size = mixed ? 32 : 2;
   final entry = files.newFile('/a.dart', """
 import 'leaf.dart';
-import 'b.dart';
+import 'part1.dart';
+${mixed ? "export 'coarse.dart';" : ''}
 Value get result => throw 0;
 """);
-  files.newFile('/b.dart', "import 'a.dart'; class B {}");
+  for (var i = 1; i < size; i++) {
+    final next = i + 1 == size ? 'a' : 'part${i + 1}';
+    files.newFile('/part$i.dart', "import '$next.dart';");
+  }
+  if (mixed) {
+    files.newFile('/coarse.dart', "import 'c1.dart'; class Old {}");
+    for (var i = 1; i <= 4; i++) {
+      final next = i == 4 ? 'coarse' : 'c${i + 1}';
+      files.newFile('/c$i.dart', "import '$next.dart';");
+    }
+  }
 
   AnalysisDriverForPackageBuild start() => createAnalysisDriver(
     resourceProvider: files,
@@ -67,10 +90,27 @@ Value get result => throw 0;
     }
   }
 
-  await check('int', 2);
+  await check('int', mixed ? 3 : 2);
+  if (mixed && store.checkedLinks != 1) {
+    throw StateError('Expected a consumer with mixed dependencies');
+  }
   await check('int', 1, 'typedef Value = int; class Other { int? field; }');
   await check('String', 2, 'typedef Value = String; class Other {}');
   driver = start();
   await check('String', 0);
   await check('int', 2, 'typedef Value = int; class Other {}');
+  if (mixed) {
+    const path = '/coarse.dart';
+    files.getFile(path).writeAsStringSync("import 'c1.dart'; class New {}");
+    driver.changeFile(path);
+    await driver.applyPendingFileChanges();
+    await check('int', 2);
+    final result =
+        await driver.currentSession.getLibraryByUri(entry.toUri().toString())
+            as LibraryElementResult;
+    final exports = result.element.exportNamespace.definedNames2;
+    if (!exports.containsKey('New') || exports.containsKey('Old')) {
+      throw StateError('Stale export after a coarse dependency changed');
+    }
+  }
 }

@@ -39,3 +39,24 @@ with artifacts from the same watch session. Check an unrelated field, a
 consumed typedef, a new driver sharing the byte store and reversal of the
 edit. Compare actual app outputs, intermediate parts and action counts to
 clean generation under the standard worker.
+
+## Bounding cold startup
+
+Computing item identities throughout the SDK's clients was expensive even
+when a watch edit could never affect those libraries. Limit identity
+publication to cycles of at most four libraries spanning at most eight
+transitive packages, with every dependency also publishing identities.
+These are experimental cost thresholds. The SDK keeps its summary-backed
+identities.
+
+A cycle of at least 32 libraries in the package requested by the analyzer
+can check requirements against those small dependencies. Its key binds
+each remaining direct dependency to its complete transitive API signature.
+Record the choice and dependency order in the key. A checked consumer does
+not publish item identities, so its own callers still see the full API.
+All other cycles use ordinary transitive invalidation. The requested
+package only selects the optimization and cannot broaden cache reuse.
+
+The mixed-cycle probe exercises both paths. It changes a used type in a
+small library and renames a class re-exported from a larger dependency.
+It also checks reuse after an unrelated edit and across driver restarts.
